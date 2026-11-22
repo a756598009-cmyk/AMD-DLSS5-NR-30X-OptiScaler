@@ -466,7 +466,7 @@ Game ───────────┤
 - [TheAutomatic/dlss-5-amd-project](https://github.com/TheAutomatic/dlss-5-amd-project) —— 社区持续维护版本及 AMD DLSS5 相关方案
 - 政宗SAMA 社区项目
 - [neural-amd-opti](https://github.com/MatheusFerreiraS/neural-amd-opti) —— OptiScaler持续维护版本及 AMD DLSS5 相关方案
-
+- [ANR](https://github.com/apex-compute/ANR)负责6X帧生成
 特别感谢上述项目作者及社区贡献者。
 
 > **说明：** 本项目是在上述开源项目、公开资料和社区研究基础上的独立实验与整理项目。不同项目之间的代码、DLL、模型、插件和许可证保持其各自归属。本仓库不会将第三方项目的版权或许可证视为本项目所有。
