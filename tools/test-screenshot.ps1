@@ -38,9 +38,10 @@ function Enter-Lock {
 $failed = @()
 foreach ($case in $Cases) {
     # dx11-chord: Ctrl+F6. dx11-nomenu: ScreenshotWithMenu=false. dx11-pictures: the default folder in Pictures.
+    # dx12-hw: the Full + Graph overlay with its GPU, CPU and RAM lines.
     $api = $case
     $mode = ""
-    foreach ($m in @("chord", "nomenu", "pictures")) {
+    foreach ($m in @("chord", "nomenu", "pictures", "hw")) {
         if ($case.EndsWith("-$m")) { $mode = $m; $api = $case.Substring(0, $case.Length - $m.Length - 1) }
     }
     $dir = Join-Path $root $case
@@ -53,6 +54,8 @@ foreach ($case in $Cases) {
     $key = if ($mode -eq "chord") { "Ctrl+F6" } else { "auto" }
     $path = if ($mode -eq "pictures") { "auto" } else { "shots" }
     $withMenu = if ($mode -eq "nomenu") { "false" } else { "auto" }
+    $hw = if ($mode -eq "hw") { "true" } else { "auto" }
+    $type = if ($mode -eq "hw") { "5" } else { "auto" }
     Set-Content -Path (Join-Path $dir "OptiScaler.ini") -Encoding ascii -Value @"
 [Log]
 LogToFile=true
@@ -65,6 +68,10 @@ ShowFps=true
 ScreenshotKey=$key
 ScreenshotPath=$path
 ScreenshotWithMenu=$withMenu
+FpsOverlayType=$type
+FpsOverlayGpu=$hw
+FpsOverlayCpu=$hw
+FpsOverlayRam=$hw
 
 [Hotfix]
 CheckForUpdate=false
@@ -98,6 +105,7 @@ Enabled=false
     if (@($saved).Count -ne $want) { $failed += "${case}: $(@($saved).Count) 'Screenshot saved' lines in OptiScaler.log, want $want" }
     if ($mode -ne "nomenu" -and "$log" -match "no copy with the menu[^\r\n]*") { $failed += "${case}: $($Matches[0])" }
     if ("$log" -match "Screenshot failed[^\r\n]*") { $failed += "${case}: $($Matches[0])" }
+    if ($mode -eq "hw" -and "$log" -notmatch "Hardware monitor: GPU sensors from ADL") { $failed += "${case}: GPU sensors not read" }
 }
 
 if ($failed.Count) { $failed | ForEach-Object { Write-Host "FAIL $_" }; exit 1 }

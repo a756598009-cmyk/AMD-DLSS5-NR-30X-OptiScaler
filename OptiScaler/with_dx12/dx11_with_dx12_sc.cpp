@@ -17,6 +17,9 @@
 #include <dlssnr/backend/Selector.h>
 #include <misc/IdentifyGpu.h>
 
+#include <algorithm>
+#include <mutex>
+
 #include <d3d11.h>
 #include <d3d11_4.h>
 #include <d3d12.h>
@@ -25,6 +28,11 @@
 #pragma intrinsic(_ReturnAddress)
 
 static int scCount = 0;
+
+// Bridge wrappers alive, by the D3D12 swapchain they present to. A game that makes a second swapchain on the same window
+// before releasing the first (Watch Dogs) gets FG's swapchain back (FGPreserveSwapChain): both wrappers share it.
+static std::mutex liveMutex;
+static std::vector<std::pair<void*, IDXGISwapChain4*>> live;
 
 namespace
 {
@@ -139,10 +147,13 @@ DXGI_FORMAT ResolveBufferFormat(IDXGISwapChain* swapchain, IDXGISwapChain1* swap
 // above one: the resize waits until XeFG lets go.
 void WaitForFgBackBuffers(IDXGISwapChain* swapchain)
 {
+    // FSR FG's swapchain faults on GetBuffer past its buffer count instead of failing
+    DXGI_SWAP_CHAIN_DESC desc {};
+    const UINT count = SUCCEEDED(swapchain->GetDesc(&desc)) && desc.BufferCount != 0 ? std::min(desc.BufferCount, 8u) : 8;
     for (int attempt = 0; attempt < 250; ++attempt)
     {
         bool busy = false;
-        for (UINT i = 0; i < 8 && !busy; ++i)
+        for (UINT i = 0; i < count && !busy; ++i)
         {
             ID3D12Resource* buffer = nullptr;
             if (FAILED(swapchain->GetBuffer(i, IID_PPV_ARGS(&buffer))))
@@ -234,13 +245,19 @@ Dx11wDx12SC::Dx11wDx12SC(IDXGISwapChain* real, IDXGISwapChain4* fgSC, ID3D11Devi
 
     _RefreshCachedSwapchainDesc();
 
+    {
+        std::lock_guard lock(liveMutex);
+        live.emplace_back(this, _fgSwapChain);
+    }
+
     LOG_INFO("Dx11wDx12SC {} created, real: {:X}, fg: {:X}, dx11: {:X}, dx12: {:X}, queue: {:X}", _id, (UINT64) _real,
              (UINT64) _fgSwapChain, (UINT64) _dx11Device, (UINT64) _dx12Device, (UINT64) _dx12CommandQueue);
 }
 
 Dx11wDx12SC::~Dx11wDx12SC()
 {
-    MenuOverlayDx::CleanupRenderTarget(true, _handle);
+    if (!_keepMenu)
+        MenuOverlayDx::CleanupRenderTarget(true, _handle);
     _ReleaseInteropObjects();
 
     SafeRelease(_real4);
@@ -337,6 +354,30 @@ ULONG STDMETHODCALLTYPE Dx11wDx12SC::Release()
 
     if (ret == 0)
     {
+        bool shared = false;
+        {
+            std::lock_guard lock(liveMutex);
+            std::erase_if(live, [this](const auto& w) { return w.first == this; });
+            shared = std::any_of(live.begin(), live.end(), [this](const auto& w) { return w.second == _fgSwapChain; });
+        }
+
+        // Another wrapper still presents to this D3D12 swapchain: FG, the menu and NR stay with it. Releasing FG's
+        // swapchain here destroyed the FFX swapchain under the newer wrapper: no more generated frames, and the D3D12
+        // device was removed (DXGI_ERROR_ACCESS_DENIED) once the menu drew.
+        if (shared)
+        {
+            LOG_INFO("Dx11wDx12SC {} released; its D3D12 swapchain stays with the newer one", _id);
+            if (State::Instance().currentSwapchain == this)
+                State::Instance().currentSwapchain = nullptr;
+            if (State::Instance().currentWrappedSwapchain == this)
+                State::Instance().currentWrappedSwapchain = nullptr;
+            if (State::Instance().currentRealSwapchain == _real)
+                State::Instance().currentRealSwapchain = nullptr;
+            _keepMenu = true;
+            delete this;
+            return ret;
+        }
+
         if (State::Instance().currentSwapchain == this)
             State::Instance().currentSwapchain = nullptr;
 
@@ -485,14 +526,18 @@ HRESULT STDMETHODCALLTYPE Dx11wDx12SC::Present(UINT SyncInterval, UINT Flags)
     // and skipping it left XeFG generating, and the pacing hooks on, after Active was unticked.
     // The DLSSG output (OptiScaler's own Streamline; NeuralHub's DLSS-FG on AMD) takes the same guides as XeFG.
     const bool dlssg = State::Instance().activeFgOutput == FGOutput::DLSSG;
-    if (fgHookedPresenter && (State::Instance().activeFgOutput == FGOutput::XeFG || dlssg) &&
+    // OpenFG on FSR FG's swapchain with [FrameGen] OpenFGFinalImage: its own switch, FFX and OpenFG pace it
+    const bool openFg = State::Instance().activeFgOutput == FGOutput::FSRFG && State::Instance().openFgActive &&
+                        Config::Instance()->OpenFGFinalImage.value_or_default();
+    const bool fgOn = openFg ? Config::Instance()->OpenFGEnabled.value_or_default()
+                             : Config::Instance()->FGEnabled.value_or_default();
+    if (fgHookedPresenter && (State::Instance().activeFgOutput == FGOutput::XeFG || dlssg || openFg) &&
         !State::Instance().currentFeature &&
         AmdPresentExperimental::IsTarget() && DlssNr::Backend::PresentRuntimeSupported())
     {
         bool ready = false;
         AmdPresentExperimental::Guides guides;
-        if (neural ||
-            (Config::Instance()->FGEnabled.value_or_default() && State::Instance().activeFgInput == FGInput::Upscaler))
+        if (neural || (fgOn && State::Instance().activeFgInput == FGInput::Upscaler))
         {
             auto settings = DlssNr::AmdBridge::SettingsFromConfig(*Config::Instance(),
                                                                   Config::Instance()->AmdNrScale.value_or_default());
@@ -510,7 +555,7 @@ HRESULT STDMETHODCALLTYPE Dx11wDx12SC::Present(UINT SyncInterval, UINT Flags)
         }
         if (_fg && State::Instance().activeFgInput == FGInput::Upscaler)
         {
-            if (Config::Instance()->FGEnabled.value_or_default())
+            if (fgOn)
             {
                 _fg->StartNewFrame();
                 // XeFG paces with this, as on the D3D9 route. The time between Presents holds XeFG's own wait and
@@ -526,19 +571,20 @@ HRESULT STDMETHODCALLTYPE Dx11wDx12SC::Present(UINT SyncInterval, UINT Flags)
             _fgSwapChain->GetDesc(&desc);
             constants.displayWidth = ready ? guides.width : desc.BufferDesc.Width;
             constants.displayHeight = ready ? guides.height : desc.BufferDesc.Height;
-            if (ready || !_fg->FrameGenerationContext() || !Config::Instance()->FGEnabled.value_or_default())
+            if (ready || !_fg->FrameGenerationContext() || !fgOn)
                 _fg->EvaluateState(_dx12Device, constants);
             if (ready && _fg->IsActive() && !_fg->IsPaused())
             {
                 // As on D3D12: OptiScaler spaces XeFG's presents and the pacing hooks only forward. Their period, fed
                 // back as XeFG's frame time, held the game at it above 2X (Cities: Skylines, 68 fps to 18). Streamline
                 // paces DLSSG's presents itself.
-                if (!dlssg)
+                if (!dlssg && !openFg)
                     MenuOverlayDx::SpaceFrameGeneration();
                 _fg->SetCameraValues(0.1f, 1000.0f, 1.5707963f, float(guides.width) / float(guides.height));
                 _fg->SetMVScale(1.0f, 1.0f);
                 _fg->SetJitter(0.0f, 0.0f);
-                _fg->SetReset(guides.reset);
+                // OpenFG keeps its history over the optical flow's scene cuts, as on D3D12
+                _fg->SetReset(guides.reset && !openFg);
                 _fg->SetInterpolationRect(guides.width, guides.height);
                 Dx12Resource resource {};
                 resource.width = guides.width;
@@ -551,10 +597,17 @@ HRESULT STDMETHODCALLTYPE Dx11wDx12SC::Present(UINT SyncInterval, UINT Flags)
                 resource.type = FG_ResourceType::Depth;
                 resource.resource = guides.depth.Get();
                 const bool depthTagged = _fg->SetResource(&resource);
+                static bool reported = false;
                 if (!motionTagged || !depthTagged)
                 {
                     LOG_WARN("Final-image NR: XeFG rejected motion or depth guides");
                     _fg->Deactivate();
+                }
+                else if (!reported)
+                {
+                    reported = true;
+                    LOG_INFO("Final-image NR: frame generation takes optical-flow motion and depth at {}x{} (D3D11 bridge)",
+                             guides.width, guides.height);
                 }
             }
         }

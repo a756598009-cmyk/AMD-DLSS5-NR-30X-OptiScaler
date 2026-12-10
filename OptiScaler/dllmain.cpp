@@ -32,6 +32,7 @@
 #include "inputs/FG/FSR3_Dx12_FG.h"
 #include "inputs/FG/XeFG_Inputs_Dx12.h"
 
+#include <framegen/openfg/OpenFG_Bridge.h>
 #include <dlssnr/amd/AmdBridge.h>
 #include <hooks/Amdxc64_Hooks.h>
 #include <hooks/Dxgi_Hooks.h>
@@ -125,7 +126,8 @@ static bool IsRunningOnWine()
 
     if (pWineGetVersion)
     {
-        LOG_INFO("Running on Wine {0}!", pWineGetVersion());
+        const char* build = Util::WineBuildId();
+        LOG_INFO("Running under Wine/Proton {} (build {})", pWineGetVersion(), build ? build : "unknown");
         return true;
     }
 
@@ -1441,6 +1443,9 @@ static void printQuirks(flag_set<GameQuirk>& quirks)
     if (quirks & GameQuirk::MochizukiPreprocessOn)
         stringQuirks.push_back("mochizuki's pre-process on by default");
 
+    if (quirks & GameQuirk::ExtendedSearch)
+        stringQuirks.push_back("Extended DLL search");
+
     state->detectedQuirks.append_range(stringQuirks);
     for (auto& stringQuirk : stringQuirks)
         spdlog::info("Quirk: {}", stringQuirk);
@@ -1887,27 +1892,12 @@ BOOL APIENTRY DllMain(HMODULE hModule, DWORD ul_reason_for_call, LPVOID lpReserv
         Config::Instance()->CheckForUpdate.set_volatile_value(false);
 #endif
 
-        // Initial state of FG
-        State::Instance().externalFrameGeneration = Config::Instance()->ExternalFrameGeneration.value_or_default();
-        if (State::Instance().externalFrameGeneration)
-        {
-            // Only runtime overrides: preserve the user's OptiFG configuration for the next
-            // startup with External=false. Do not load a second FG provider or change Reflex.
-            auto* cfg = Config::Instance();
-            cfg->FGInput.set_volatile_value(FGInput::NoFG);
-            cfg->FGOutput.set_volatile_value(FGOutput::NoFG);
-            cfg->FGNvngxReplacement.set_volatile_value(FGNvngxReplacement::None);
-            cfg->FGEnabled.set_volatile_value(false);
-            cfg->ForceXeLL.set_volatile_value(false);
-            cfg->UseFakenvapi.set_volatile_value(false);
-            cfg->FN_ForceReflex.set_volatile_value(ForceReflex::InGame);
-            LOG_INFO("External frame generation: leaving Streamline/Reflex and MFG control to the game or unlocker; "
-                     "NR/SR remain available");
-        }
         // XeFG and the DLSSG output (OptiScaler's own Streamline; on AMD served by NeuralHub's DLSS-FG) take the final
         // image's optical-flow guides as their input.
         const auto finalImageFgOutput = Config::Instance()->FGOutput.value_or_default();
-        const bool finalImageFgCapable = finalImageFgOutput == FGOutput::XeFG || finalImageFgOutput == FGOutput::DLSSG;
+        const bool finalImageFgCapable =
+            finalImageFgOutput == FGOutput::XeFG || finalImageFgOutput == FGOutput::DLSSG ||
+            (finalImageFgOutput == FGOutput::OpenFG && Config::Instance()->OpenFGFinalImage.value_or_default());
         if (Config::Instance()->DlssNrPresent.value_or_default() && finalImageFgCapable &&
             Config::Instance()->FGInput.value_or_default() == FGInput::NoFG)
         {
@@ -1928,6 +1918,21 @@ BOOL APIENTRY DllMain(HMODULE hModule, DWORD ul_reason_for_call, LPVOID lpReserv
         }
         State::Instance().activeFgInput = Config::Instance()->FGInput.value_or_default();
         State::Instance().activeFgOutput = Config::Instance()->FGOutput.value_or_default();
+
+        // OpenFG: on the game's DLSS-FG it serves Streamline's DLSS-FG calls as the NGX provider (the game's own
+        // switch and multiplier, Streamline's pacing, MFG), anywhere else it rides on the FSR FG swapchain (2X)
+        const bool openFgOutput = State::Instance().activeFgOutput == FGOutput::OpenFG;
+
+        if (openFgOutput && OpenFG::OnGameDlssg(State::Instance().activeFgInput))
+        {
+            State::Instance().activeFgInput = FGInput::NvngxFG;
+            State::Instance().activeFgOutput = FGOutput::NoFG;
+        }
+        else if (openFgOutput)
+        {
+            State::Instance().activeFgOutput = FGOutput::FSRFG;
+        }
+
         State::Instance().activeFgNvngx = Config::Instance()->FGNvngxReplacement.value_or_default();
 
         // Ensure valid FG configuration
@@ -1960,6 +1965,12 @@ BOOL APIENTRY DllMain(HMODULE hModule, DWORD ul_reason_for_call, LPVOID lpReserv
             neuralHubFgReplacement = State::Instance().activeFgNvngx;
             State::Instance().activeFgNvngx = FGNvngxReplacement::None;
         }
+
+        if (openFgOutput && State::Instance().activeFgInput == FGInput::NvngxFG)
+            State::Instance().activeFgNvngx = FGNvngxReplacement::OpenFG;
+
+        State::Instance().openFgActive = (openFgOutput && State::Instance().activeFgOutput == FGOutput::FSRFG) ||
+                                         State::Instance().activeFgNvngx == FGNvngxReplacement::OpenFG;
 
         if (State::Instance().activeFgInput == FGInput::NvngxFG)
             State::Instance().activeFgOutput = FGOutput::NoFG;

@@ -77,16 +77,6 @@ HMODULE LibraryLoadHooks::LoadLibraryCheckW(std::wstring libName, LPCWSTR lpLibF
     auto normalizedPath = path.wstring();
     to_lower_in_place(normalizedPath);
 
-    if (State::Instance().externalFrameGeneration)
-    {
-        const auto filename = std::filesystem::path(normalizedPath).filename().wstring();
-        const bool streamline = filename.starts_with(L"sl.") && filename.ends_with(L".dll");
-        const bool otaFg = normalizedPath.contains(L"\\versions\\") &&
-                           (normalizedPath.contains(L"\\sl_") || normalizedPath.contains(L"\\dlssg\\"));
-        if (streamline || otaFg || filename == L"nvngx_dlssg.dll")
-            return nullptr; // not handled: preserve the original loader/unlocker's path
-    }
-
     // Before the path checks below, which touch the file system: some callers load this dll every frame.
     if ((State::Instance().workingMode != WorkingMode::Dxgi || !State::Instance().skipDxgiLoadChecks) &&
         CheckDllNameW(&libName, &dllNamesW))
@@ -379,7 +369,7 @@ HMODULE LibraryLoadHooks::LoadLibraryCheckW(std::wstring libName, LPCWSTR lpLibF
         {
             if (DxgiProxy::Module() != nullptr)
             {
-                LOG_INFO("Calling CreateDxgiFactory methods for overlay!");
+                LOG_INFO("Calling CreateDxgiFactory methods for overlay {}!", dllName);
                 IDXGIFactory* factory = nullptr;
                 IDXGIFactory1* factory1 = nullptr;
                 IDXGIFactory2* factory2 = nullptr;
@@ -892,23 +882,6 @@ HMODULE LibraryLoadHooks::LoadNvApi()
         fakenvapi::setUsingAsMainNvapi(true);
     }
 
-    // External frame generation turns fakenvapi off, and off NVIDIA that leaves no nvapi at all. Most games take the
-    // answer. One that keeps asking gets fakenvapi, as it does without External, instead of spinning here.
-    if (nvapi == nullptr && State::Instance().externalFrameGeneration)
-    {
-        static std::atomic_uint failedLoads = 0;
-
-        if (++failedLoads >= 1024)
-        {
-            static std::atomic_bool warned = false;
-            if (!warned.exchange(true))
-                LOG_WARN("External FG: no nvapi64.dll here and the game keeps asking, using fakenvapi");
-
-            nvapi = dllModule;
-            fakenvapi::setUsingAsMainNvapi(true);
-        }
-    }
-
     if (nvapi != nullptr)
         NvApiHooks::Hook(nvapi);
 
@@ -1161,13 +1134,14 @@ void LibraryLoadHooks::CheckModulesInMemory()
 
     // try_lock: this runs on every load, including nested ones from threads already inside the loader.
     // A busy mutex means another thread is hooking that plugin, and the next call catches anything missed.
+    // Modules are looked up before locking, GetModuleHandle/GetModuleFileName can take the loader lock.
+    // The unlocked is*Hooked checks only skip the lookups, they are checked again under the lock.
+    if (!StreamlineHooks::isDlssHooked())
     {
-        std::unique_lock lock(StreamlineHooks::mutexHookDlss, std::try_to_lock);
-        if (lock.owns_lock() && !StreamlineHooks::isDlssHooked())
+        if (HMODULE slDlss = GetDllNameWModule(&slDlssNamesW))
         {
-            HMODULE slDlss = nullptr;
-            slDlss = GetDllNameWModule(&slDlssNamesW);
-            if (slDlss != nullptr)
+            std::unique_lock lock(StreamlineHooks::mutexHookDlss, std::try_to_lock);
+            if (lock.owns_lock() && !StreamlineHooks::isDlssHooked())
             {
                 LOG_DEBUG("sl.dlss.dll already in memory");
                 StreamlineHooks::hookDlss(slDlss);
@@ -1176,18 +1150,18 @@ void LibraryLoadHooks::CheckModulesInMemory()
     }
 
     // DLSS-G
+    if (!StreamlineHooks::isDlssgHooked() || !StreamlineHooks::isLocalDlssgHooked())
     {
-        std::unique_lock lock1(StreamlineHooks::mutexHookDlssg, std::try_to_lock);
-        std::unique_lock lock2(StreamlineHooks::mutexHookLocalDlssg, std::try_to_lock);
-        if (lock1.owns_lock() && lock2.owns_lock() &&
-            (!StreamlineHooks::isDlssgHooked() || !StreamlineHooks::isLocalDlssgHooked()))
+        HMODULE slDlssg = GetDllNameWModule(&slDlssgNamesW);
+
+        if (slDlssg != nullptr && slDlssg != State::Instance().optiSlDLSSG)
         {
-            HMODULE slDlssg = GetDllNameWModule(&slDlssgNamesW);
+            const bool localDlssg = isLocalStreamlineModule(slDlssg);
 
-            if (slDlssg != nullptr && slDlssg != State::Instance().optiSlDLSSG)
+            std::unique_lock lock1(StreamlineHooks::mutexHookDlssg, std::try_to_lock);
+            std::unique_lock lock2(StreamlineHooks::mutexHookLocalDlssg, std::try_to_lock);
+            if (lock1.owns_lock() && lock2.owns_lock())
             {
-                const bool localDlssg = isLocalStreamlineModule(slDlssg);
-
                 if (localDlssg && State::Instance().activeFgOutput == FGOutput::DLSSG)
                 {
                     if (!StreamlineHooks::isLocalDlssgHooked())
@@ -1206,17 +1180,18 @@ void LibraryLoadHooks::CheckModulesInMemory()
     }
 
     // Reflex
+    if (!StreamlineHooks::isReflexHooked())
     {
-        std::unique_lock lock(StreamlineHooks::mutexHookReflex, std::try_to_lock);
-        if (lock.owns_lock() && !StreamlineHooks::isReflexHooked())
+        HMODULE slReflex = GetDllNameWModule(&slReflexNamesW);
+
+        if (slReflex != nullptr && slReflex != State::Instance().optiSlReflex)
         {
-            HMODULE slReflex = GetDllNameWModule(&slReflexNamesW);
+            const bool localReflex = isLocalStreamlineModule(slReflex);
 
-            if (slReflex != nullptr && slReflex != State::Instance().optiSlReflex)
+            if (!localReflex || State::Instance().activeFgOutput != FGOutput::DLSSG)
             {
-                const bool localReflex = isLocalStreamlineModule(slReflex);
-
-                if (!localReflex || State::Instance().activeFgOutput != FGOutput::DLSSG)
+                std::unique_lock lock(StreamlineHooks::mutexHookReflex, std::try_to_lock);
+                if (lock.owns_lock() && !StreamlineHooks::isReflexHooked())
                 {
                     if (localReflex)
                         LOG_DEBUG("local sl.reflex.dll already in memory");
@@ -1230,17 +1205,18 @@ void LibraryLoadHooks::CheckModulesInMemory()
     }
 
     // PCL
+    if (!StreamlineHooks::isPclHooked())
     {
-        std::unique_lock lock(StreamlineHooks::mutexHookPcl, std::try_to_lock);
-        if (lock.owns_lock() && !StreamlineHooks::isPclHooked())
+        HMODULE slPcl = GetDllNameWModule(&slPclNamesW);
+
+        if (slPcl != nullptr && slPcl != State::Instance().optiSlPCL)
         {
-            HMODULE slPcl = GetDllNameWModule(&slPclNamesW);
+            const bool localPcl = isLocalStreamlineModule(slPcl);
 
-            if (slPcl != nullptr && slPcl != State::Instance().optiSlPCL)
+            if (!localPcl || State::Instance().activeFgOutput != FGOutput::DLSSG)
             {
-                const bool localPcl = isLocalStreamlineModule(slPcl);
-
-                if (!localPcl || State::Instance().activeFgOutput != FGOutput::DLSSG)
+                std::unique_lock lock(StreamlineHooks::mutexHookPcl, std::try_to_lock);
+                if (lock.owns_lock() && !StreamlineHooks::isPclHooked())
                 {
                     if (localPcl)
                         LOG_DEBUG("local sl.pcl.dll already in memory");
@@ -1253,13 +1229,14 @@ void LibraryLoadHooks::CheckModulesInMemory()
         }
     }
 
+    if (!StreamlineHooks::isCommonHooked())
     {
-        std::unique_lock lock(StreamlineHooks::mutexHookCommon, std::try_to_lock);
-        if (lock.owns_lock() && !StreamlineHooks::isCommonHooked())
+        HMODULE slCommon = GetDllNameWModule(&slCommonNamesW);
+
+        if (slCommon != nullptr && slCommon != State::Instance().optiSlCommon)
         {
-            HMODULE slCommon = nullptr;
-            slCommon = GetDllNameWModule(&slCommonNamesW);
-            if (slCommon != nullptr && slCommon != State::Instance().optiSlCommon)
+            std::unique_lock lock(StreamlineHooks::mutexHookCommon, std::try_to_lock);
+            if (lock.owns_lock() && !StreamlineHooks::isCommonHooked())
             {
                 LOG_DEBUG("sl.common.dll already in memory");
                 StreamlineHooks::hookCommon(slCommon);

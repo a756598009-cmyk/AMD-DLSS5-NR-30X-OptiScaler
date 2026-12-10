@@ -82,17 +82,28 @@ class DxgiFactoryHooks
     // To prevent recursive FG swapchain creation
     inline static bool _skipFGSwapChainCreation = false;
 
+    // Set only while the FG backend creates its swapchain: a swapchain created now is the backend's own
+    // (FFX makes it on its present queue), so the game's queue must not be replaced by its queue
+    inline static bool _insideFGSwapChainCreation = false;
+
     class ScopedSkipFGSCCreation
     {
       private:
         bool previousState;
+        bool previousInside;
 
       public:
         ScopedSkipFGSCCreation()
         {
             previousState = DxgiFactoryHooks::_skipFGSwapChainCreation;
+            previousInside = DxgiFactoryHooks::_insideFGSwapChainCreation;
             DxgiFactoryHooks::_skipFGSwapChainCreation = true;
+            DxgiFactoryHooks::_insideFGSwapChainCreation = true;
         }
-        ~ScopedSkipFGSCCreation() { DxgiFactoryHooks::_skipFGSwapChainCreation = previousState; }
+        ~ScopedSkipFGSCCreation()
+        {
+            DxgiFactoryHooks::_skipFGSwapChainCreation = previousState;
+            DxgiFactoryHooks::_insideFGSwapChainCreation = previousInside;
+        }
     };
 };

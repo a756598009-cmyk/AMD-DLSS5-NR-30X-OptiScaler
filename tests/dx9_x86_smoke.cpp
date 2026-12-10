@@ -38,6 +38,9 @@
 //   --second-device      a second window and device, presented after the main one every frame; it must
 //                        stay native and cost no host
 //   --switch-at F        with --second-device: hide the main window at F and go on with the second device
+//   --foreign-hook       after the first device, put a hook of another module over its Present and over
+//                        CreateDevice (Steam's overlay and FusionFix in GTA IV), then make and release a
+//                        second device; the frames must still pass through both hooks (not with --ex)
 //                        only; it must get a new host, without a failure counted
 //   --flip-every N       with --second-device: every N frames hide the window presented to, show the
 //                        other and present only there; the proxy must stop starting hosts for it
@@ -480,13 +483,39 @@ HRESULT STDMETHODCALLTYPE SimulatedTestLevel(IDirect3DDevice9* device)
     const int left = lostFrames;
     return left > 1 ? D3DERR_DEVICELOST : left == 1 ? D3DERR_DEVICENOTRESET : realTestLevel(device);
 }
+// --foreign-hook: another module's hooks put over the proxy's, each calling what it found in the slot.
+using PresentFn = HRESULT(STDMETHODCALLTYPE*)(IDirect3DDevice9*, const RECT*, const RECT*, HWND, const RGNDATA*);
+using CreateFn = HRESULT(STDMETHODCALLTYPE*)(IDirect3D9*, UINT, D3DDEVTYPE, HWND, DWORD, D3DPRESENT_PARAMETERS*,
+                                             IDirect3DDevice9**);
+PresentFn foundPresent = nullptr;
+CreateFn foundCreate = nullptr;
+unsigned foreignPresents = 0;
+HRESULT STDMETHODCALLTYPE ForeignPresent(IDirect3DDevice9* device, const RECT* source, const RECT* dest, HWND window,
+                                         const RGNDATA* dirty)
+{
+    ++foreignPresents;
+    return foundPresent(device, source, dest, window, dirty);
+}
+HRESULT STDMETHODCALLTYPE ForeignCreate(IDirect3D9* api, UINT adapter, D3DDEVTYPE type, HWND window, DWORD flags,
+                                        D3DPRESENT_PARAMETERS* params, IDirect3DDevice9** out)
+{
+    return foundCreate(api, adapter, type, window, flags, params, out);
+}
+template <class T> void Over(void** slot, T replacement, T& found)
+{
+    DWORD old = 0;
+    VirtualProtect(slot, sizeof(void*), PAGE_EXECUTE_READWRITE, &old);
+    found = reinterpret_cast<T>(*slot);
+    *slot = reinterpret_cast<void*>(replacement);
+    VirtualProtect(slot, sizeof(void*), old, &old);
+}
 } // namespace
 
 int main(int argc, char** argv)
 {
     bool ex = false, native = false, vsync = false, windowThread = false, expectBridged = false, expectFg = false,
          screen = false, expectUnhooked = false, fullscreen = false, secondDevice = false, clip = false,
-         presentRects = false;
+         presentRects = false, foreignHook = false;
     int interval = -1, switchAt = -1, flipEvery = 0, flips = 0, lateRequestAt = -1, lostAt = -1, pan = -1,
         measureAt = -1, measureGap = 0;
     WORD pollVk = 0;
@@ -546,6 +575,8 @@ int main(int argc, char** argv)
             clip = true;
         else if (a == "--present-rects")
             presentRects = true;
+        else if (a == "--foreign-hook")
+            foreignHook = true;
         else if (a == "--lose-device-at")
             lostAt = atoi(next());
         else if (a == "--pan")
@@ -644,6 +675,8 @@ int main(int argc, char** argv)
     }
     if (fullscreen && native)
         return Fail("--fullscreen with --native would change the display mode");
+    if (foreignHook && ex)
+        return Fail("--foreign-hook is for plain D3D9");
     const HMODULE user32 = GetModuleHandleW(L"user32.dll");
     realAsyncKey = reinterpret_cast<decltype(realAsyncKey)>(GetProcAddress(user32, "GetAsyncKeyState"));
     realGetClip = reinterpret_cast<decltype(realGetClip)>(GetProcAddress(user32, "GetClipCursor"));
@@ -774,6 +807,19 @@ int main(int argc, char** argv)
     if (fullscreen)
         printf("fullscreen device asked for: created with windowed %d, interval %08lX\n", params.Windowed,
                params.PresentationInterval);
+    if (foreignHook)
+    {
+        Over(&(*reinterpret_cast<void***>(device))[17], ForeignPresent, foundPresent);
+        Over(&(*reinterpret_cast<void***>(api))[16], ForeignCreate, foundCreate);
+        auto create = reinterpret_cast<IDirect3D9*(WINAPI*) (UINT)>(GetProcAddress(d3d9, "Direct3DCreate9"));
+        IDirect3D9* api2 = create ? create(D3D_SDK_VERSION) : nullptr;
+        D3DPRESENT_PARAMETERS again = params;
+        IDirect3DDevice9* extra = nullptr;
+        if (!api2 || FAILED(api2->CreateDevice(D3DADAPTER_DEFAULT, D3DDEVTYPE_HAL, window, flags, &again, &extra)))
+            return Fail("the device made after the foreign hooks");
+        extra->Release();
+        api2->Release();
+    }
     // --second-device: another window and device of the same program, bottom left.
     HWND window2 = nullptr;
     IDirect3DDevice9* device2 = nullptr;
@@ -1329,6 +1375,12 @@ int main(int argc, char** argv)
         if (s.hostStarts < atRecreate.hostStarts + 1 || s.faults != atRecreate.faults ||
             s.bridged + 8 < newHostBridged + unsigned(frames - recreateAt))
             failed = Fail("the new window was not presented by a new host");
+    }
+    if (foreignHook)
+    {
+        printf("foreign hook: %u of %d Presents passed through it\n", foreignPresents, frames);
+        if (foreignPresents < unsigned(frames))
+            failed = Fail("the other module's Present hook was left out");
     }
     if (expectUnhooked && (s.unhooked < 4 || !s.disabled || s.bridged))
         failed = Fail("hosts without OptiScaler's hooks were not detected and the session did not go native");

@@ -11,8 +11,8 @@
 // because Streamline may present real and interpolated frames on different threads.
 class PresentRateMeter final
 {
-    static constexpr std::size_t Capacity = 512;
-    static constexpr double WindowMs = 125.0;
+    static constexpr std::size_t Capacity = 4096;
+    static constexpr double WindowMs = 500.0;
     static constexpr double MinimumSpanMs = 50.0;
 
     std::mutex _mutex;
@@ -20,6 +20,7 @@ class PresentRateMeter final
     std::size_t _head = 0;
     std::size_t _count = 0;
     bool _enabled = false;
+    bool _full = false; // the presents cover the whole window
 
     double At(std::size_t index) const { return _timestamps[(_head + index) % Capacity]; }
 
@@ -27,6 +28,7 @@ class PresentRateMeter final
     {
         _head = 0;
         _count = 0;
+        _full = false;
     }
 
     void DropOldest()
@@ -40,7 +42,10 @@ class PresentRateMeter final
     void Prune(double nowMs)
     {
         while (_count > 0 && nowMs - At(0) > WindowMs)
+        {
             DropOldest();
+            _full = true;
+        }
     }
 
   public:
@@ -103,8 +108,12 @@ class PresentRateMeter final
         if (spanMs < MinimumSpanMs)
             return 0.0;
 
-        // N actual present events contain N-1 measured intervals. This
-        // produces the true event rate, unaffected by menu-frame batching.
+        // Presents come in bursts (a real frame and its generated ones) and the menu samples right at one: the span
+        // from the first to the last present of the window reads high, the count of a whole window does not
+        if (_full && _count < Capacity)
+            return WindowMs / static_cast<double>(_count);
+
+        // N actual present events contain N-1 measured intervals.
         return spanMs / static_cast<double>(_count - 1);
     }
 };

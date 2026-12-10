@@ -81,15 +81,6 @@ ResizeChain resizeBuffers = nullptr;
 GetFullscreen getFullscreen = nullptr;
 ResizeTarget resizeTarget = nullptr;
 
-// Patches a vtable slot once. All objects of a DXGI class share one table; a second table (another class) whose slot
-// holds something else than the first one's original is left alone.
-void Hook(void** slot, void* replacement, void** original)
-{
-    if (*original && *slot != *original)
-        return;
-    Replace(slot, replacement, original);
-}
-
 // The UNORM twin of a back buffer format the host's flip swap chain takes; 0 for the formats it does not. A frame
 // crosses at four bytes a texel (Build's pitch).
 uint32_t Wire(uint32_t format)

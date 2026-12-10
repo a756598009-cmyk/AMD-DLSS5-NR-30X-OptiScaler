@@ -47,6 +47,10 @@ class IFGFeature_Vk : public virtual IFGFeature
     std::vector<VkDeviceQueueCreateInfo> _queueCreateInfos;
     std::vector<std::vector<float>> _queuePriorities;
 
+    // Per family: the queues the game asked for and the ones it keeps, the rest went to the output
+    std::vector<uint32_t> _gameQueuesAsked;
+    std::vector<uint32_t> _gameQueuesLeft;
+
     // (Re)creates the image when the format or size changed
     bool CreateCopy(ImageCopy& copy, FG_ResourceType type, VkFormat format, uint32_t width, uint32_t height,
                     VkImageUsageFlags usage);
@@ -124,6 +128,11 @@ class IFGFeature_Vk : public virtual IFGFeature
         return swapchain != VK_NULL_HANDLE && swapchain == _swapchain;
     }
     bool OwnsQueue(VkQueue queue) const;
+
+    // The game's index of a queue the output took becomes the highest one the game keeps in that family
+    bool GameQueueIndex(VkDevice device, uint32_t family, uint32_t& index) const;
+    // (family, index) of the game's queues it now gets under more than one index
+    std::vector<std::pair<uint32_t, uint32_t>> SharedGameQueues() const;
 
     // The handle the game gets is the driver's, VK_NV_low_latency2 calls with it reach the driver
     virtual bool HasDriverSwapchain() const { return false; }

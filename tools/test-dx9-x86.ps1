@@ -7,6 +7,10 @@ param(
     [string]$Weights = 'E:\Games\The Sims 4\Game\Bin\dlssnr_on_amd_weights.bin',
     [string]$XeFG = 'E:\Projetos\opti_rr_dlss5\opti\dist\OptiScaler-0.4.9-amd-nr\OptiScaler',
     [string]$OptiScaler = '',
+    # A folder with OpenFgRuntime.dll, openfg\ and OptiScaler\ (an installed OptiScaler64\) and NVIDIA's
+    # nvngx_dlssg.dll: the close-* menu cases then also run with OpenFG.
+    [string]$OpenFG = '',
+    [string]$Dlssg = '',
     [string[]]$Only = @()
 )
 $ErrorActionPreference = 'Stop'
@@ -26,9 +30,14 @@ foreach ($pair in @(@($Runtime, 'dlssnr_amd_pass1.dll'), @($Weights, 'dlssnr_on_
         Copy-Item $pair[0] $target -Force
     }
 }
+if ($OpenFG) {
+    Copy-Item (Join-Path $OpenFG 'OpenFgRuntime.dll') $host64 -Force
+    foreach ($dir in 'openfg', 'OptiScaler') { Copy-Item (Join-Path $OpenFG $dir) $host64 -Recurse -Force }
+    Copy-Item $Dlssg (Join-Path $host64 'OptiScaler\nvngx_dlssg.dll') -Force
+}
 
 function Write-Ini([string[]]$lines) {
-    $base = @('[Log]', 'LogToFile=true', 'LogLevel=1', '[Menu]', 'ShortcutKey=auto')
+    $base = @('[Log]', 'LogToFile=true', 'LogLevel=1', '[Menu]', 'ShortcutKey=auto', 'Language=en')
     Set-Content -Path (Join-Path $host64 'OptiScaler.ini') -Value ($base + $lines) -Encoding ascii
 }
 function Clear-Logs([string]$case) {
@@ -143,6 +152,9 @@ try {
         param($text)
         if ($text -notmatch 'transport=2') { 'the shared-memory transport was not used' }
     }
+    # Another module's hooks over the proxy's Present and CreateDevice, then a second device (Steam's overlay and
+    # FusionFix in GTA IV): the proxy must not take them for the originals and call itself until the stack runs out.
+    Run-Case 'foreign-hook' @() (@('--foreign-hook', '--frames', '300', '--expect-bridged') + $screenArg) $null
     $nr = @('[DlssNr]', 'Enabled=true', 'PresentWithoutUpscaler=true', 'NrBackend=daniel')
     Run-Case 'nr' $nr (@('--frames', '500', '--expect-bridged', '--key-at', '250', '0x65', '--key-at', '350', '0x65') + $screenArg) {
         param($text)
@@ -219,6 +231,25 @@ try {
             if ((Count 'amd_presr.log' 'Could not install AMD runtime bootstrap isolation') -gt 0) {
                 'retry: the NR runtime did not start' }
             elseif ((Last-NrSize) -in @('', '1280x720')) { 'the menu did not follow the mouse to the Model scale slider' }
+        }
+    }
+    # The menu's Close button clicked, where the English menu draws it at 1280x720 before anything moves it: the
+    # menu must close by the mouse. 'shown': the cursor shows and is moved there. 'hidden': the game hides the
+    # cursor and holds it on one point, so only the raw moves the host's input sink reads get there (Resident Evil 0).
+    # Without frame generation, with XeFG, and with OpenFG (-OpenFG, -Dlssg), whose pacer takes the present to
+    # another thread after the first frames.
+    $close = @('--drag-at', '340', '943', '528', '943', '528', '--drag-at', '380', '943', '528', '943', '528')
+    $ofg = $nr + @('[FrameGen]', 'Enabled=true', 'FGInput=upscaler', 'FGOutput=openfg', 'OpenFGFinalImage=true',
+        'OpenFGMultiplier=2')
+    $hidden = @('--hide-cursor', '--pin', '200', '395') + $close
+    foreach ($case in @(@('close-shown', $nr, $close), @('close-hidden', $nr, $hidden), @('close-hidden-fg', $fg, $hidden),
+            @('close-shown-openfg', $ofg, $close), @('close-hidden-openfg', $ofg, $hidden))) {
+        if ($case[0] -like '*-openfg' -and -not $OpenFG) { continue }
+        $arguments = @('--frames', '600', '--expect-bridged', '--key-at', '300', '0x2D') + $case[2]
+        if ($case[0] -like '*fg') { $arguments += '--expect-fg' }
+        Run-Case $case[0] $case[1] $arguments {
+            param($text)
+            if ((Count 'OptiScaler.log' 'menu visibility changed 1 -> 0') -eq 0) { 'the click did not close the menu' }
         }
     }
     # The window procedure is replaced at frame 50 by one that calls nothing before it (as an engine or

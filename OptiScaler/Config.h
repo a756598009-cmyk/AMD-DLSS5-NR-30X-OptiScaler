@@ -312,6 +312,9 @@ class Config
     CustomOptional<bool> DlssNrEnabled { false };
     // Run AMD NR (danielblnc) on the final D3D11, D3D12 or Vulkan swapchain image when the game has no upscaler.
     CustomOptional<bool> DlssNrPresent { false };
+    // mochizuki before or after SR on D3D12, with NR on when the game starts: its network is built at the first Present,
+    // before the game sizes its texture streaming to the VRAM left, instead of at the first upscaled frame.
+    CustomOptional<bool> DlssNrReserveAtStart { false };
     // Run the NR pass on the upscaler's colour input, at render resolution, immediately before SR.
     // Off preserves the v0.2.0 post-upscale placement.
     CustomOptional<bool> DlssNrRunBeforeSr { false };
@@ -426,6 +429,12 @@ class Config
     // network inline on the game's queue (the inline wait); false copies the inputs and runs the network
     // asynchronously (no inline wait, no same-frame result, but no spin/staging deadlock either). Restart.
     CustomOptional<bool> HostZeroCopy { true };
+    // danielblnc 0.9.0's DLSS-FG, written to the host's neuralhub.ini and read by the host while the game runs.
+    // Multiplier: Game (the game's own choice), 2x to 6x (fixed) or Dynamic (the largest that fits the display's refresh
+    // rate). Preset: Auto (what the game asks for), A, B or C (Lite). Quality: Fast or Reference.
+    CustomOptional<std::string> HostFgMultiplier { "Game" };
+    CustomOptional<std::string> HostFgPreset { "Auto" };
+    CustomOptional<std::string> HostFgQuality { "Fast" };
     // lmxxf diagnostics: original/copy-current/staging-current/staging-previous,
     // proxy-original/split-original (NO NR). off requires a same-frame boundary. Restart to change.
     CustomOptional<std::string> LmxxfDiagnostic { "off" };
@@ -506,10 +515,15 @@ class Config
     // The 310.8 model instead of 310.9's new one, which runs when dlssnr-amd\dlssnr-small.bin is there; int4 mixed
     // implies it. A change rebuilds the network (LMXXF_NR_FRAME_FLAG_ORIGINAL_MODEL).
     CustomOptional<bool> MochizukiOriginalModel { false };
-    // With ACO on an RX 9000, on the new model: upstream's CC_SMALL_FP8_EXPERIMENTAL, that model made faster (ReLU, fixed
-    // attention on three decoder layers, its changed weights fitted). The picture differs somewhat. A change rebuilds the
-    // network like int4 mixed (LMXXF_NR_FRAME_FLAG_EXPERIMENTAL).
+    // With ACO on an RX 9000, on the new model: upstream's CC_SMALL_FP8_OPTIMIZED (CC_SMALL_FP8_EXPERIMENTAL until
+    // upstream 0.1.0), that model made faster (ReLU, fixed attention on three decoder layers, its changed weights
+    // fitted). The picture differs somewhat. A change rebuilds the network like int4 mixed
+    // (LMXXF_NR_FRAME_FLAG_EXPERIMENTAL).
     CustomOptional<bool> MochizukiExperimental { false };
+    // Its level ([CC_SMALL_FP8_OPTIMIZED] Layers): 0 Quality (the default, as upstream's), 2 Performance (fixed attention
+    // on the pre block, pooled ViT keys at 4K-class frames), 3 Ultra Performance (Performance with the ViT's int4
+    // layers); 1 Balanced runs Quality. The words are read too. A change rebuilds.
+    CustomOptional<uint32_t> MochizukiSmallOptimizedLayers { 0 };
     // Where mochizuki runs in a native D3D12 game with an upscaler, as upstream's Placement: before (the upscaler's
     // input), after (its output, or Ray Reconstruction's) or present (the finished picture on the back buffer). Anything
     // else is before. Taken at the game's start. See Backend::MochizukiPlacementNow.
@@ -556,6 +570,9 @@ class Config
     CustomOptional<bool> MochizukiNoiseEveryFrame { false };
     // Natural and Cinematic graded after the network, as NVIDIA's DLL does (upstream 0.0.7); off gives the earlier picture.
     CustomOptional<bool> MochizukiStyleGrade { true };
+    // The grade in closed form (upstream 0.1.0's [Network] Style Grade Acceleration), off the table form as before; the
+    // same grade but for float rounding. RX 9000 only; elsewhere the table form runs.
+    CustomOptional<bool> MochizukiStyleGradeAcceleration { true };
     // The temporal history's precision: 16 (RGBA16F, as NVIDIA's DLL and upstream 0.0.8.2) or 32 (RGBA32F, as before).
     CustomOptional<uint32_t> MochizukiHistoryPrecision { 16 };
     // Preprocess's change taken back through the curve's bounded inverse (upstream 0.0.8.1); off, as a ratio.
@@ -982,6 +999,8 @@ class Config
     CustomOptional<int> ShortcutKey { VK_INSERT };
     CustomOptional<bool> ExtendedLimits { false };
     CustomOptional<bool> ShowFps { false };
+    // The short "On" / "Off" notice when the Neural Rendering key toggles NR.
+    CustomOptional<bool> NrToggleNotice { true };
     /// 0 Top Left, 1 Top Right, 2 Bottom Left, 3 Bottom Right
     CustomOptional<FpsOverlayPos> FpsOverlayPosition { FpsOverlayPos_TopLeft };
     /// 0 Only FPS, 1 +Avg FPS & Upscaler info 2 +Frame Time,
@@ -992,6 +1011,9 @@ class Config
     CustomOptional<int> FpsCycleShortcutKey { VK_NEXT };
     CustomOptional<bool> FpsOverlayHorizontal { false };
     CustomOptional<bool> FpsOverlayShowRatio { false };
+    CustomOptional<bool> FpsOverlayGpu { false };
+    CustomOptional<bool> FpsOverlayCpu { false };
+    CustomOptional<bool> FpsOverlayRam { false };
     CustomOptional<float> FpsOverlayAlpha { 0.4f };
     CustomOptional<float, NoDefault> FpsScale; // No value means same as MenuScale
     CustomOptional<bool> UseHQFont { true };
@@ -1008,9 +1030,9 @@ class Config
     CustomOptional<bool> ScreenshotWithMenu { true };
     CustomOptional<bool> LightTheme { false };
     CustomOptional<bool> OverlaysUseTheme { true };
-    CustomOptional<float> MenuAccentColorR { 0.5764706f};
-    CustomOptional<float> MenuAccentColorG { 0.0f};
-    CustomOptional<float> MenuAccentColorB { 1.0f};
+    CustomOptional<float> MenuAccentColorR { 0.86f };
+    CustomOptional<float> MenuAccentColorG { 0.09f };
+    CustomOptional<float> MenuAccentColorB { 0.12f };
     CustomOptional<float> MenuBGColorR { 0.0f };
     CustomOptional<float> MenuBGColorG { 0.0f };
     CustomOptional<float> MenuBGColorB { 0.0f };
@@ -1058,6 +1080,7 @@ class Config
     // Hotfixes
     CustomOptional<bool> CheckForUpdate { true };
     CustomOptional<bool, SoftDefault> DisableOverlays { false };
+    CustomOptional<bool> ResizeReleasedSwapchain { true };
 
     CustomOptional<bool> SimulateWaitableObject { false };
 
@@ -1138,6 +1161,9 @@ class Config
     CustomOptional<std::string> OpenNrRrMode { "new" };
     // experimental: part of the New/Fast network in FP8, flipped live from the menu; Legacy ignores it
     CustomOptional<bool> OpenNrRrFp8 { false };
+    // aco (the ACO set with its offline records, when there; the runtime keeps LLPC on Vulkan) or llpc (the kernels of
+    // OpenRR 0.1.7); read when the runtime is created
+    CustomOptional<std::string> OpenNrRrCompiler { "aco" };
     // what runs the network: auto (D3D12 in the game's own command list when the runtime's check passes, otherwise
     // Vulkan), d3d12 or vulkan; read when the runtime is created
     CustomOptional<std::string> OpenNrRrBackend { "auto" };
@@ -1159,6 +1185,21 @@ class Config
     CustomOptional<bool> OpenNrRrUseDepthOfFieldGuide { true };
     CustomOptional<bool> OpenNrRrUseReflectionMotionVectors { true };
     CustomOptional<bool> OpenNrRrUseLayerOpacityAndMotion { true };
+    // diagnostics: the runtime's frame capture (Ctrl+Shift+F9 records CaptureFrames frames into CaptureDir\clip_NNNN,
+    // auto = %LOCALAPPDATA%\OpenRR\captures\<exe>). Off while CaptureDir is unset; read when the runtime loads
+    CustomOptional<std::string> OpenNrRrCaptureDir { "" };
+    CustomOptional<int> OpenNrRrCaptureFrames { 16 };
+    CustomOptional<int> OpenNrRrCaptureRef { 1 };
+
+    // OpenSR: DLSS Super Resolution (presets K, L, M) on AMD (OpenSrRuntime.dll), D3D12, RDNA4. Off by default: when on, a DLSS
+    // SR request runs it where the runtime takes the GPU and an nvngx_dlss.dll it knows, FSR otherwise
+    CustomOptional<bool> OpenSrEnabled { false };
+    // K, L or M; the menu switches it live (the feature is recreated)
+    CustomOptional<std::string> OpenSrPreset { "K" };
+    // L and M: the history textures filtered as the RTX does (measured, closer to NVIDIA's image) or the earlier,
+    // cheaper approximation (about 0.4 ms less at 1080p Quality on an RX 9070 XT)
+    CustomOptional<bool> OpenSrHistoryFilter { false };
+    CustomOptional<bool> OpenSrFast { true };
 
     // FSR-RR
     CustomOptional<int> FfxDenoiserIndex { 0 };
@@ -1372,7 +1413,6 @@ class Config
 
     // Frame Generation
     CustomOptional<FGInput> FGInput { FGInput::NoFG };
-    CustomOptional<bool> ExternalFrameGeneration { false };
     CustomOptional<FGOutput> FGOutput { FGOutput::NoFG };
     CustomOptional<FGNvngxReplacement> FGNvngxReplacement { FGNvngxReplacement::Nukems };
     CustomOptional<bool> FGDrawUIOverFG { false };
@@ -1396,6 +1436,69 @@ class Config
     // OptiFG
     // Unset (auto) follows the game's DLSSG state when FG Input is DLSSG, use IsFGEnabled() to read
     CustomOptional<bool, SoftDefault> FGEnabled { false };
+    // FGOutput=OpenFG on the FSR FG swapchain (inputs other than the game's DLSS-FG): its own on/off, on by default
+    CustomOptional<bool> OpenFGEnabled { true };
+    CustomOptional<int> OpenFGPreset { 0 }; // OfgPreset: 0 = C (FG Lite), 1 = A
+    // Most generated frames per real one offered to the game as its DLSS-FG: 2 (3X); 3..5 go through Streamline's
+    // own multi frame pacing, which holds the present ~200 ms per real frame on this route (Cyberpunk, RX 9070 XT)
+    CustomOptional<int> OpenFGMaxGenerated { 2 };
+    // With OpenFGMaxGenerated >= 3: OptiScaler presents and paces 4X and up itself (Streamline is told 2X), the
+    // OpenFG pacer under Streamline's swapchain (framegen/openfg/OpenFG_Pacer.h); false = Streamline's own MFG pacing
+    CustomOptional<bool> OpenFGOwnPacing { true };
+    // FG Input Upscaler / FSR FG (OpenFG on the FSR FG swapchain): output frames per real one, 2..6 (2X..6X). 3 and up
+    // at the swapchain's creation put the OpenFG pacer under the FFX swapchain (it presents the frames, FFX only feeds
+    // them); with it there the multiplier changes live, 2X included. Default 2: the FFX swapchain alone, as before
+    CustomOptional<int> OpenFGMultiplier { 2 };
+    // Anti-Lag 2's latency sleep (game thread, frame start) at OpenFG 4X and up: off by default there (test 15: the game
+    // thread stalled ~190 ms every few seconds at 4X with it on)
+    CustomOptional<bool> OpenFGAntiLagAt4X { false };
+    CustomOptional<int> OpenFGFrameBrake { 0 };
+    // Tearing on the pacer's presents (4X+): false = whole frames, the newest at each refresh above the refresh rate
+    CustomOptional<bool> OpenFGAllowTearing { true };
+    // 4X+ pacer: a real frame's span shortened only for a backlog of the pacer's own, not for the GPU still generating
+    // (GPU-bound: even spacing instead of a saw, the real frame a bit later). Read every real frame (live)
+    CustomOptional<bool> OpenFGEvenSpacing { true };
+    // 4X+ pacer: each generated frame marked done on its own, the first one presented as soon as it is done instead of
+    // after the last (the real frame comes (N - 1) x a generated frame's GPU time earlier; same spacing, same image)
+    CustomOptional<bool> OpenFGEarlyStart { true };
+    // 4X+ pacer with OpenFGEvenSpacing: the longest gap per real frame may be this many times the others
+    // (1 = even; 1.5 / 2: the real frame shows ~1 / ~2 ms sooner at 6X/58, a small saw). Read every real frame (live)
+    CustomOptional<float> OpenFGSpacingRatio { 1.0f };
+    // The frame brake's target (OpenFGFrameBrake 1/2): the GPU still busy this long with the previous frame when the
+    // game's next one comes (ms, 0.5..5)
+    CustomOptional<float> OpenFGBrakeMargin { 2.0f };
+    // Sharper generated frames (preset C): where both moved real frames agree, their blend by t without the DLSS-FG
+    // weights that mix the unmoved frames back in (runtime candidate_blend 0.25; no extra cost). Off by default: with a
+    // low base frame rate and fast motion it leaves trails, and it doubles reflections
+    CustomOptional<bool> OpenFGSharpWarp { false };
+    // Generated frames made from the moved HUD-less with the nearer real frame's UI over it (no HUD moving with the
+    // scene, no ghosted counters). Unset = auto: on when the game gives both a HUD-less and a UI texture
+    CustomOptional<bool> OpenFGUiRecompose { false };
+    // HDR (scRGB or HDR10) worked on in PQ as before 2026-11-14 (default: an SDR-like space, better frames)
+    CustomOptional<bool> OpenFGHdrPQ { false };
+    // No camera matrices from the game (FG Input Upscaler / FSR FG): the runtime fits ClipToPrevClip from depth + MVs
+    CustomOptional<bool> OpenFGEstimateCamera { true };
+    // HDR (scRGB / HDR10, SDR-like space): the game's paper white in nits, worked on as SDR white (default 200)
+    CustomOptional<float> OpenFGHdrPaperWhite { 200.0f };
+    // With OpenFGSharpWarp: where the moved frames agree, Catmull-Rom detail of the nearer frame (sharper, ~+0.02 ms at 1080p)
+    CustomOptional<bool> OpenFGCubicWarp { false };
+    // Reflections and other content the game's MVs do not move show once instead of twice: with OpenFGSharpWarp the
+    // areas the DLSS-FG weights turn down as a whole are left to them (runtime candidate_gate 0.02), and where both moved
+    // frames are taken but still differ (a mirror) the nearer one is used (candidate_pick 0.2); read when it is built.
+    // Only with OpenFGSharpWarp on: without it the DLSS-FG chain runs as is
+    CustomOptional<bool> OpenFGReflectionGuard { true };
+    // OpenFG with final-image NR (PresentWithoutUpscaler, games without an upscaler): FSR FG's swapchain takes the
+    // optical-flow motion and depth XeFG gets there
+    CustomOptional<bool> OpenFGFinalImage { false };
+    // OpenFG on the FSR FG swapchain of a Vulkan game (the game's device gets the runtime's features; OpenFGMultiplier
+    // 3..6 at its creation: OpenFG_VkMulti presents the extra frames between FFX's presents); off = FSR FG
+    CustomOptional<bool> OpenFGVulkan { false };
+    // OpenFG with final-image NR in a Vulkan game (OpenFGFinalImage too): a D3D12 child window over the game's, its
+    // frames presented and paced by the OpenFG pacer (2X..6X with OpenFGMultiplier)
+    CustomOptional<bool> OpenFGVulkanFinalImage { false };
+    // OpenFG on the game's own Vulkan swapchain without an upscaler: FSR FG's swapchain from the game's
+    // vkCreateSwapchainKHR, fed by Vulkan optical-flow guides; wins over OpenFGVulkanFinalImage
+    CustomOptional<bool> OpenFGVulkanNative { false };
     CustomOptional<bool> FGUseMutexForSwapchain { true };
     CustomOptional<bool> FGMakeMVCopy { true };
     CustomOptional<bool> FGMakeDepthCopy { true };

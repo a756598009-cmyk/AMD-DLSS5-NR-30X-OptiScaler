@@ -87,6 +87,9 @@ std::string UpscalerDisplayName(Upscaler upscaler, API api)
 
     case Upscaler::OpenNrRr:
         return "OpenRR";
+
+    case Upscaler::OpenSr:
+        return "OpenSR";
     }
 
     return "????";
@@ -130,6 +133,9 @@ std::string UpscalerShortName(Upscaler upscaler)
 
     case Upscaler::OpenNrRr:
         return "OpenRR";
+
+    case Upscaler::OpenSr:
+        return "OpenSR";
     }
 
     return "????";
@@ -166,6 +172,8 @@ std::string UpscalerToCode(Upscaler upscaler)
         return "fsr-rr";
     case Upscaler::OpenNrRr:
         return "opennr-rr";
+    case Upscaler::OpenSr:
+        return "opensr";
     case Upscaler::FSR31: // DX11 only
         return "fsr31";
     default: // Upscaler::Reset and unknown
@@ -185,6 +193,7 @@ Upscaler CodeToUpscaler(const std::string& code)
         { "dlss_12", Upscaler::DLSS_on12 }, { "fsr31", Upscaler::FSR31 },
         { "fsr31_12", Upscaler::FFX_on12 }, // for compat reasons
         { "fsr-rr", Upscaler::FSR_RR },     { "opennr-rr", Upscaler::OpenNrRr },
+        { "opensr", Upscaler::OpenSr },
     };
 
     auto it = mapping.find(code);

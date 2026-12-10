@@ -117,7 +117,8 @@ int wmain(int argc, wchar_t** argv)
     Run run { window, proxy };
     std::vector<uint32_t> pixels, rows;
     Phases at { 0.30, 0.45, 0.60, 0.72, 0.86 };
-    const UINT resizedW = 1024, resizedH = 576;
+    // Wider than 1025, the narrowest OpenFG runs at.
+    const UINT resizedW = 1152, resizedH = 648;
     RECT before {};
     bool fullSeen = false, windowedAgain = false;
     unsigned frames = 0, scene = 0;

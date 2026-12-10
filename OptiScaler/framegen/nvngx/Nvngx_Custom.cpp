@@ -10,8 +10,7 @@ void Nvngx_Custom::LoadLibraries()
     if (dll == nullptr)
         return;
 
-    // This OpenNR 0.6.10 Nvngx_DllProxy does not expose V.B20's LoadNgxExports().
-    // Resolve the NGX DLSSG exports here, using the same export names as V.B20.
+    // Resolve the custom provider NGX DLSSG exports directly from the loaded provider DLL.
     _DLSSG_D3D12_Init = (PFN_D3D12_Init) GetProcAddress(dll, "NVSDK_NGX_D3D12_Init");
     _DLSSG_D3D12_Init_Ext = (PFN_D3D12_Init_Ext) GetProcAddress(dll, "NVSDK_NGX_D3D12_Init_Ext");
     _DLSSG_D3D12_Shutdown = (PFN_D3D12_Shutdown) GetProcAddress(dll, "NVSDK_NGX_D3D12_Shutdown");

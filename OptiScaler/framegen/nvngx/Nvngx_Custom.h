@@ -1,7 +1,7 @@
 #pragma once
 #include "Nvngx_DllProxy.h"
 
-// nvngx_dlssg replacement from custom/<name>/dlssg, it's loaded by Opti so it can't check for nvngx.dll as the caller
+// Runtime-loaded DLSSG provider from custom/<name>/dlssg.
 class Nvngx_Custom : public Nvngx_DllProxy
 {
     std::string _name;
@@ -12,7 +12,6 @@ class Nvngx_Custom : public Nvngx_DllProxy
 
   public:
     explicit Nvngx_Custom(std::string name) : _name(std::move(name)) { LoadLibraries(); }
-
     int getMaxFakeFramesCount() override { return _maxFakeFrames; }
-    FGNvngxReplacement getType() override { return FGNvngxReplacement::Custom; }
+    FGNvngxReplacement getType() override { return FGNvngxReplacement::CustomProvider; }
 };

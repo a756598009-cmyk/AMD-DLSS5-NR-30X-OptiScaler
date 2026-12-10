@@ -42,6 +42,17 @@ int FastModeState();
 // The running context's FP8: -1 not offered by this runtime, 0 off, 1 on, 2 building, 3 not available,
 // 4 asked but the mode does not use it (Legacy).
 int Fp8State();
+// Why the ACO kernel set cannot be picked (its kernels or records are not in the opennr-rr folder); empty when it can.
+const std::string& AcoMissing();
+// [OpenNR-RR] Compiler in the menu: aco (the default) when its files are there.
+bool CompilerIsAco();
+// [OpenNR-RR] Compiler as OnrRrCreateInfo.compiler: llpc asks for it, aco leaves the runtime's default (the ACO set on
+// D3D12 when its files are there, LLPC on Vulkan).
+uint32_t CompilerChoice();
+// The menu's Compiler choice: kept in the config and the feature recreated with it (as OpenSR's preset).
+void SetCompiler(uint32_t compiler, unsigned int handleId);
+// The menu's Mode choice (new, fast or legacy): the runtime takes it on the next frame, histories kept.
+void SetMode(const char* mode);
 // The DLSS-D texture and scalar keys the inputs inventory in the log reads.
 std::vector<const char*> NgxTextureKeys();
 std::vector<const char*> NgxScalarKeys();

@@ -17,6 +17,8 @@
 #include <framegen/IFGFeature_Dx12.h>
 #include <nvapi/fakenvapi.h>
 #include <dlssnr/amd/AmdBridge.h>
+#include <hooks/Reflex_Hooks.h>
+#include <framegen/openfg/OpenFG_Pacer.h>
 
 #include <deque>
 
@@ -705,6 +707,11 @@ InputResult InputCommon::set_marker(const InputContext& inputContext, IUnknown* 
 
         add_marker_to_report(marker_params);
     }
+
+    // OpenFG's pacer times the game's frame against the GPU (frame timing report, frame brake)
+    if (State::Instance().openFgActive && (marker_params.marker_type == MarkerType::SIMULATION_START ||
+                                           marker_params.marker_type == MarkerType::RENDERSUBMIT_START))
+        OpenFG::PacerGameMarker(marker_params.marker_type == MarkerType::SIMULATION_START ? 0 : 1, marker_params.frame_id);
 
     if (!toOutput)
         return InputResult::Ok;
@@ -1481,6 +1488,12 @@ void InputCommon::update()
         else if (fgActive)
         {
             interval *= fg->GetInterpolatedFrameCount() + 1;
+        }
+        else if (activeOutput == LowLatencyMode::AntiLag2 && ReflexHooks::dlssgFrameCountToGenerate() > 1)
+        {
+            // Under multi frame DLSSG every present goes to AntiLag 2 as a real frame (ll_antilag2.cpp), so its limit
+            // already holds each present: multiplied by the count it held every present for a whole real frame
+            // (Cyberpunk OpenFG 3X and up stuck at ~30 presented fps, each present 31 ms)
         }
         else if (state.dlssgDetectedInterpolationCount > 0)
         {

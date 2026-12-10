@@ -14,6 +14,8 @@
 #include "dx12/ffx_api_dx12.h"
 
 #include <magic_enum.hpp>
+#include <intrin.h>
+#include <dlssnr/amd/AmdPreSr.h>
 
 static std::unordered_map<ffxContext, ffxCreateContextDescUpscale> _initParams;
 static std::unordered_map<ffxContext, NVSDK_NGX_Parameter*> _nvParams;
@@ -205,6 +207,11 @@ static std::optional<float> GetQualityOverrideRatioFfx(const uint32_t input)
 ffxReturnCode_t ffxCreateContext_Dx12(ffxContext* context, ffxCreateContextDescHeader* desc,
                                       const ffxAllocationCallbacks* memCb)
 {
+    // The hosted NeuralHub runtime falls back to FSR when its DLSS-SR cannot serve an NGX evaluate: that FSR is
+    // the real one, not ours, which would hand it back to the host as DLSS and recurse.
+    if (AmdPreSr::IsNgxHostAddress(_ReturnAddress()))
+        return FfxApiProxy::D3D12_CreateContext(context, desc, memCb);
+
     LOG_DEBUG("");
 
     if (desc == nullptr)
@@ -320,6 +327,9 @@ ffxReturnCode_t ffxCreateContext_Dx12(ffxContext* context, ffxCreateContextDescH
 
 ffxReturnCode_t ffxDestroyContext_Dx12(ffxContext* context, const ffxAllocationCallbacks* memCb)
 {
+    if (AmdPreSr::IsNgxHostAddress(_ReturnAddress()))
+        return FfxApiProxy::D3D12_DestroyContext(context, memCb);
+
     LOG_DEBUG("");
 
     if (context == nullptr || *context == nullptr)
@@ -382,6 +392,9 @@ ffxReturnCode_t ffxDestroyContext_Dx12(ffxContext* context, const ffxAllocationC
 
 ffxReturnCode_t ffxConfigure_Dx12(ffxContext* context, ffxConfigureDescHeader* desc)
 {
+    if (AmdPreSr::IsNgxHostAddress(_ReturnAddress()))
+        return FfxApiProxy::D3D12_Configure(context, desc);
+
     if (desc == nullptr)
         return FFX_API_RETURN_ERROR_PARAMETER;
 
@@ -468,6 +481,9 @@ static ffxReturnCode_t QueryVersionsWithoutFsr4(ffxContext* context, ffxQueryDes
 
 ffxReturnCode_t ffxQuery_Dx12(ffxContext* context, ffxQueryDescHeader* desc)
 {
+    if (AmdPreSr::IsNgxHostAddress(_ReturnAddress()))
+        return FfxApiProxy::D3D12_Query(context, desc);
+
     LOG_DEBUG("");
 
     if (desc == nullptr)
@@ -635,6 +651,9 @@ ffxReturnCode_t ffxQuery_Dx12(ffxContext* context, ffxQueryDescHeader* desc)
 
 ffxReturnCode_t ffxDispatch_Dx12(ffxContext* context, ffxDispatchDescHeader* desc)
 {
+    if (AmdPreSr::IsNgxHostAddress(_ReturnAddress()))
+        return FfxApiProxy::D3D12_Dispatch(context, desc);
+
     if (desc == nullptr || context == nullptr)
         return FFX_API_RETURN_ERROR_PARAMETER;
 

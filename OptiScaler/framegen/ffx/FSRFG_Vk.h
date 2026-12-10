@@ -15,6 +15,7 @@ class FSRFG_Vk : public virtual IFGFeature_Vk
         PresentQueue,
         ImageAcquireQueue,
         AsyncComputeQueue,
+        OpenFGCopyQueue, // [FrameGen] OpenFGVulkan at 3X+: copies of the extra generated frames (OpenFG_VkMulti)
     };
 
     ffxContext _swapChainContext = nullptr;
@@ -53,6 +54,13 @@ class FSRFG_Vk : public virtual IFGFeature_Vk
 
     uint64_t _lastDispatchedFrameId = 0;
 
+    // [FrameGen] OpenFGVulkanNative gave way to the D3D12 window: the game keeps its own swapchains
+    bool _nativeOff = false;
+    bool Refuse(const char* reason);
+
+    // OpenFG ([FrameGen] OpenFGVulkan): HDR10 is told by the swapchain's color space
+    VkColorSpaceKHR _swapchainColorSpace = VK_COLOR_SPACE_SRGB_NONLINEAR_KHR;
+
     void CreateContext();
     void QueryVersions();
     bool IsDriverVersionSelected();
@@ -65,10 +73,15 @@ class FSRFG_Vk : public virtual IFGFeature_Vk
     ffxReturnCode_t DispatchCallback(ffxDispatchDescFrameGeneration* params);
     void DispatchHudShaders(ffxDispatchDescFrameGeneration* params);
     VkImageView PresentView(VkImage image);
+    void RecordOpenFGInputs(VkCommandBuffer cmdBuffer, int fIndex, UINT64 frameId, const VkFGResource& depth,
+                            const VkFGResource& velocity, const std::optional<VkFGResource>& hudless);
+    bool GenerateOpenFG(ffxDispatchDescFrameGeneration* params);
 
   public:
+    void OnDeviceCreated(VkDevice device) override;
+
     // IFGFeature
-    const char* Name() override final { return "FSR-FG"; }
+    const char* Name() override final;
     feature_version Version() override final { return _version; }
 
     bool Present() override final;

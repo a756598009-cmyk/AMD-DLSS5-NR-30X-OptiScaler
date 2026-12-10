@@ -115,7 +115,7 @@ NOT_KEYS = {"ON {}x", "OpenNR v", "RDNA3 network off: ", "RDNA2 network off: ", 
             "Pass ", "NR ", ", ACO", "es", "aco", "dlssnr-amd", "libxess", "daniel", "danielblnc", "lmxxf", "mochizuki",
             # INI values, folders and ID suffixes
             "accent", "bg", "auto", "denoised", "display", "exact", "experimental", "legacy", "new", "optimized",
-            "output", "present", "shaders", "vulkan"}
+            "output", "present", "records", "shaders", "vulkan"}
 
 
 def looks_technical(key):

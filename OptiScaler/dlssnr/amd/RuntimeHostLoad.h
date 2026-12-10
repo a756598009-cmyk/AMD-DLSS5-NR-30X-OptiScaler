@@ -476,7 +476,7 @@ inline HMODULE LoadHost(const wchar_t* path, const AmdLayout* layout)
         throw std::runtime_error("AMD runtime has no verified host-mode contract");
     if (CompareStringOrdinal(std::filesystem::path(path).filename().c_str(), -1, L"neuralhub_host.dll", -1, TRUE) !=
         CSTR_EQUAL)
-        throw std::runtime_error("AMD runtime 0.8.0 must be loaded as neuralhub_host.dll");
+        throw std::runtime_error("AMD runtime 0.8.0 and later must be loaded as neuralhub_host.dll");
     // NeuralHub's own stub runs its copy with every hook in place; two hosts in one game cannot share it. Ours runs
     // once per game too: a second backend (the final image's) finds the copy the first one loaded.
     if (HMODULE loaded = GetModuleHandleW(L"neuralhub_host.dll"))
@@ -485,7 +485,7 @@ inline HMODULE LoadHost(const wchar_t* path, const AmdLayout* layout)
         std::error_code ec;
         const DWORD n = GetModuleFileNameW(loaded, file, MAX_PATH);
         if (n && n < MAX_PATH && std::filesystem::equivalent(file, path, ec))
-            throw std::runtime_error("danielblnc 0.8.0 already runs once in this game (OptiScaler's upscaler side); "
+            throw std::runtime_error("danielblnc's runtime already runs once in this game (OptiScaler's upscaler side); "
                                      "it can't run a second time for the final image");
         throw std::runtime_error("NeuralHub's runtime is already loaded in this game (its own mod loader is "
                                  "installed here): remove it with NeuralHub to use it through OptiScaler");
@@ -501,7 +501,11 @@ inline HMODULE LoadHost(const wchar_t* path, const AmdLayout* layout)
     Detail::PatchEntry(module, layout->detourAttachEx, { 0x4c, 0x89, 0x4c, 0x24, 0x20 }, { 0x31, 0xc0, 0xc3 },
                        "DetourAttachEx");
     Detail::PatchEntry(module, layout->requestStage, { 0x55, 0x41, 0x57 }, { 0xc3 }, "RequestStage");
-    if (layout->nrStageCallback)
+    // push rsi; push rdi; push rbx; sub rsp,0x40 on abi 3 (0.9.0)
+    if (layout->nrStageCallback && layout->abi >= 3)
+        Detail::PatchEntry(module, layout->nrStageCallback, { 0x56, 0x57, 0x53, 0x48, 0x83, 0xec, 0x40 },
+                           { 0x31, 0xc0, 0xc3 }, "NrStageCallback");
+    else if (layout->nrStageCallback)
         Detail::PatchEntry(module, layout->nrStageCallback, { 0x48, 0x83, 0xec, 0x38, 0x83, 0xfa, 0x03 },
                            { 0x31, 0xc0, 0xc3 }, "NrStageCallback");
     *reinterpret_cast<volatile std::uint8_t*>(reinterpret_cast<std::uintptr_t>(module) + layout->onceFlag) = 1;

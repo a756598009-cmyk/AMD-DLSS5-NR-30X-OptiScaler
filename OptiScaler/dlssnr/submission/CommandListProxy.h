@@ -214,7 +214,22 @@ class CommandListProxy final : public ID3D12GraphicsCommandList10, public ILogic
     }
     D3D12_COMMAND_LIST_TYPE STDMETHODCALLTYPE GetType() override { return D3D12_COMMAND_LIST_TYPE_DIRECT; }
 
-    HRESULT STDMETHODCALLTYPE Close() override { return logical.Close(); }
+    HRESULT STDMETHODCALLTYPE Close() override
+    {
+        const auto phase = logical.GetPhase();
+        const HRESULT hr = logical.Close();
+        // What the caller only sees as "cannot close" (Streamline's DLSS-FG list in Pragmata): the HRESULT, the
+        // phase it was in and whether a split or an Execute had run on it
+        if (FAILED(hr))
+        {
+            static std::atomic<uint32_t> s_closeFailures { 0 };
+            const uint32_t c = s_closeFailures.fetch_add(1, std::memory_order_relaxed) + 1;
+            if (c <= 10 || c % 1000 == 0)
+                LOG_WARN("CommandListProxy {:p} Close failed hr={:08X} phase {} split {} thread {} (event #{})",
+                         (void*) this, (uint32_t) hr, (uint32_t) phase, logical.WasSplit(), GetCurrentThreadId(), c);
+        }
+        return hr;
+    }
     HRESULT STDMETHODCALLTYPE Reset(ID3D12CommandAllocator* alloc, ID3D12PipelineState* initial) override
     {
         const HRESULT hr = logical.Reset(alloc, initial);

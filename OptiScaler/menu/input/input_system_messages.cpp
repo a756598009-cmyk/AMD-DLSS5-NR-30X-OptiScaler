@@ -712,8 +712,43 @@ void ClearTransientState()
     _state.LastMouseClientPos = _state.MouseClientPos;
 }
 
+// The message this thread is passing down the chain, to tell another WndProc's call back into our stale entry
+// (see InnerWndProc) from a new message.
+struct ForwardedMessage
+{
+    HWND hwnd;
+    UINT msg;
+    WPARAM wParam;
+    LPARAM lParam;
+};
+
+static thread_local const ForwardedMessage* _forwarded = nullptr;
+
+static LRESULT ForwardMessage(WNDPROC wndProc, HWND hwnd, UINT msg, WPARAM wParam, LPARAM lParam)
+{
+    const ForwardedMessage current { hwnd, msg, wParam, lParam };
+    const ForwardedMessage* outer = std::exchange(_forwarded, &current);
+    const LRESULT result = CallWindowProcW(wndProc, hwnd, msg, wParam, lParam);
+    _forwarded = outer;
+    return result;
+}
+
 LRESULT CALLBACK OptiInputWndProc(HWND hwnd, UINT msg, WPARAM wParam, LPARAM lParam)
 {
+    if (_forwarded != nullptr && _forwarded->hwnd == hwnd && _forwarded->msg == msg && _forwarded->wParam == wParam &&
+        _forwarded->lParam == lParam)
+    {
+        WNDPROC innerWndProc = nullptr;
+
+        {
+            std::unique_lock lock(_state.Mutex);
+            innerWndProc = _state.InnerWndProc;
+        }
+
+        if (innerWndProc != nullptr)
+            return CallWindowProcW(innerWndProc, hwnd, msg, wParam, lParam);
+    }
+
     if (msg == WM_NULL)
     {
         WNDPROC originalWndProc = nullptr;
@@ -724,7 +759,7 @@ LRESULT CALLBACK OptiInputWndProc(HWND hwnd, UINT msg, WPARAM wParam, LPARAM lPa
         }
 
         if (originalWndProc != nullptr)
-            return CallWindowProcW(originalWndProc, hwnd, msg, wParam, lParam);
+            return ForwardMessage(originalWndProc, hwnd, msg, wParam, lParam);
 
         return DefWindowProcW(hwnd, msg, wParam, lParam);
     }
@@ -759,7 +794,7 @@ LRESULT CALLBACK OptiInputWndProc(HWND hwnd, UINT msg, WPARAM wParam, LPARAM lPa
     }
 
     if (originalWndProc != nullptr)
-        return CallWindowProcW(originalWndProc, hwnd, msg, wParam, lParam);
+        return ForwardMessage(originalWndProc, hwnd, msg, wParam, lParam);
 
     return DefWindowProcW(hwnd, msg, wParam, lParam);
 }

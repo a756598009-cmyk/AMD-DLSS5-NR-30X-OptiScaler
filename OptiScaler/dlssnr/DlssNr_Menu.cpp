@@ -173,7 +173,7 @@ static bool PassOverrideSlider(const char* label, std::optional<float>* own, flo
     if (!has)
     {
         ImGui::SameLine();
-        ImGui::TextDisabled("全局");
+        ImGui::TextDisabled("global");
     }
 
     return changed;
@@ -195,58 +195,58 @@ static void NeuralPassLine(Config* config, const char* help)
 static void FoveationControls(Config* config)
 {
     int mode = std::clamp(config->NrFoveation.value_or_default(), 0, 4);
-    if (ImGui::Combo("注视点 NR（实验性）", &mode, "关闭\0轻度\0中度\0强力\0自定义（INI）\0"))
+    if (ImGui::Combo("Foveated NR (experimental)", &mode, "Off\0Light\0Medium\0Strong\0Custom (INI)\0"))
         config->NrFoveation = mode;
-    HelpMarker("神经网络会在缩小后的画面副本上运行：画面中心保持完整分辨率，越靠近边缘分辨率越低"
-               "\n随后将处理结果合成回完整画面，因此游戏原有的细节仍然保留"
-               "\n整个画面都能保留原始细节，只有边缘区域的 NR 效果会逐渐减弱。16:9 画面下的 NR 像素量约为：轻度 80%"
-               "\n中度 70%，强力 45%～50%。每次修改都会重新构建网络并重置历史记录"
-               "\n在超分辨率之前运行时，仅支持 mochizuki 后端（渲染画面会进行变形处理，超分辨率模块"
-               "\n仍保留自身的抖动信息）；启用人物保护时，此功能会自动关闭"
-               "\n自定义模式会从 INI 配置文件读取 FoveationCentreWidth/Height、FoveationFalloff 和 FoveationEdge 参数。");
+    HelpMarker("The network runs on a smaller copy of the frame: full resolution in the centre, lower toward"
+               "\nthe edges, and its change is put back on the full frame, so the game's own detail stays"
+               "\neverywhere and only the effect gets softer at the sides. NR pixels at 16:9: about 80% light,"
+               "\n70% medium, 45-50% strong. Each change rebuilds the network and restarts its history."
+               "\nBefore the upscaler it runs with mochizuki only (the render frame is warped, the upscaler"
+               "\nkeeps its jitter); off while person protection runs."
+               "\nCustom takes FoveationCentreWidth/Height, FoveationFalloff and FoveationEdge from the INI.");
 }
 
-// RenoDX's composition (Reno合成.h): shared by the three runtimes, drawn in each one's Effect section.
+// RenoDX's composition (RenoComposition.h): shared by the three runtimes, drawn in each one's Effect section.
 // danielblnc's Effect strength is its intensity, so its page draws no second slider for it.
 static void RenoCompositionControls(Config* config, bool withIntensity = true)
 {
     bool on = config->DlssNrRenoComposition.value_or_default();
-    if (ImGui::Checkbox("RenoDX 合成", &on))
+    if (ImGui::Checkbox("RenoDX composition", &on))
         config->DlssNrRenoComposition = on;
-    HelpMarker("将神经网络产生的变化以受限增益的方式合成回游戏原始画面，这与"
-               "\nRenoDX 的 DLSS Neural Rendering 扩展采用的方式相同，而不是直接使用神经网络生成的画面"
-               "\n神经网络裁切的高光会保留原有亮度范围，接近黑色的区域则不会受到影响"
-               "\n此功能在 HDR 游戏中最有用。默认关闭。");
+    HelpMarker("Puts the network's change back on the game's own picture as a bounded gain, the way"
+               "\nRenoDX's DLSS Neural Rendering add-on does, instead of taking the network's picture."
+               "\nHighlights the network clipped keep their range, and near-black areas are left alone."
+               "\nMost useful in HDR games. Off by default.");
     ImGui::BeginDisabled(!on);
     if (withIntensity)
     {
         float intensity = config->DlssNrRenoIntensity.value_or_default();
-        if (ImGui::SliderFloat("效果强度", &intensity, 0.0f, 2.0f, "%.2f"))
+        if (ImGui::SliderFloat("Effect intensity", &intensity, 0.0f, 2.0f, "%.2f"))
             config->DlssNrRenoIntensity = intensity;
-        HelpMarker("神经网络处理结果的混合权重。0 表示完全使用游戏原始画面，1 表示完整应用网络产生的变化"
-                   "\n大于 1 时会进一步增强亮度变化，但仍然受到"
-                   "\n高光保护限制，颜色变化则保持原有强度。");
+        HelpMarker("The weight of the network's change. 0 is the game's own picture, 1 the change as the"
+                   "\nnetwork made it. Above 1 the brightness change is pushed further, still inside the"
+                   "\nhighlight guard, and the colour change stays as it was.");
     }
     float guard = config->DlssNrRenoGuard.value_or_default();
-    if (ImGui::SliderFloat("高光保护", &guard, 1.0f, 8.0f, "%.1fx"))
+    if (ImGui::SliderFloat("Highlight guard", &guard, 1.0f, 8.0f, "%.1fx"))
         config->DlssNrRenoGuard = guard;
-    HelpMarker("限制合成处理对单个像素进行提亮或压暗的最大倍率，以该像素原始亮度为基准"
-               "\n系统根据亮度计算一个统一倍率，并将其应用于整个颜色，从而限制亮度变化，同时不"
-               "\n改变色相。默认值为 2.0x；只有在亮部效果受到明显限制时才建议提高此值。");
+    HelpMarker("The most the composition may brighten or darken a pixel, as a multiple of what it was."
+               "\nOne number from the brightness, applied to the whole colour, so it bounds light without"
+               "\ntouching hue. 2.0x by default; raise it only if bright areas look held back.");
     float colour = config->DlssNrRenoColour.value_or_default();
-    if (ImGui::SliderFloat("合成颜色", &colour, 0.0f, 1.0f, "%.2f"))
+    if (ImGui::SliderFloat("Composition colour", &colour, 0.0f, 1.0f, "%.2f"))
         config->DlssNrRenoColour = colour;
-    HelpMarker("1 表示完整保留神经网络产生的颜色变化；0 表示在神经网络调整后的亮度下，仍使用游戏原本的颜色"
-               "\n。");
+    HelpMarker("1 carries the network's colour change; 0 keeps the game's own colour at the network's"
+               "\nbrightness.");
     float clamp = config->DlssNrRenoChromaClamp.value_or_default();
-    if (ImGui::SliderFloat("颜色限制", &clamp, 0.25f, 2.0f, "%.2f stops"))
+    if (ImGui::SliderFloat("Colour limit", &clamp, 0.25f, 2.0f, "%.2f stops"))
         config->DlssNrRenoChromaClamp = clamp;
-    HelpMarker("限制合成处理允许通过的最大颜色变化幅度，单位为档位（stops）。亮度变化"
-               "\n由高光保护参数单独限制。");
+    HelpMarker("The largest colour change the composition lets through, in stops. The brightness change"
+               "\nis held by the highlight guard.");
     bool pedestal = config->DlssNrRenoPedestal.value_or_default();
-    if (ImGui::Checkbox("移除黑位抬升", &pedestal))
+    if (ImGui::Checkbox("Remove black lift", &pedestal))
         config->DlssNrRenoPedestal = pedestal;
-    HelpMarker("移除神经网络在接近黑色区域额外增加的亮度，避免黑色被抬高，从而保持纯黑效果。");
+    HelpMarker("Takes off the brightening the network adds in near-black areas, so blacks stay black.");
     ImGui::EndDisabled();
 }
 
@@ -254,61 +254,61 @@ static void RenoCompositionControls(Config* config, bool withIntensity = true)
 static void PersonProtectionControls(Config* config, UINT passes)
 {
     bool on = config->NrPersonPartition.value_or_default();
-    if (ImGui::Checkbox("人物保护", &on))
+    if (ImGui::Checkbox("Person protection", &on))
     {
         config->NrPersonPartition = on;
         DlssNr::AmdBridge::InvalidateHistory();
     }
-    HelpMarker("实验性功能。通过独立进程在 CPU 上检测画面中的人物；当处理遍数达到两遍或更多时，"
-               "\n人物区域会保留第一遍的处理结果，而画面其他区域则执行全部遍数。只有一遍时，"
-               "\n下方的人物强度和人物细节参数才会生效。需要在 OptiScaler 程序目录旁放置人物模型文件夹（其中包含模型文件"
-               "\n和 ONNX Runtime）。如果人物蒙版缺失、生成延迟，或者游戏的运动矢量和深度信息不可用，"
-               "\n画面就会保持原有 NR 处理方式。默认关闭。");
+    HelpMarker("Experimental. Finds people in the frame on the CPU, in a process of its own, and with two or more"
+               "\npasses keeps the first pass's result on them; the rest of the frame takes every pass. With one pass"
+               "\nonly the strength and detail below act. Needs the person-model folder beside OptiScaler (models"
+               "\nand ONNX Runtime). Where the mask is missing, late or the game's motion and depth are unusable, the"
+               "\nframe keeps NR as it is. Off by default.");
     if (!on)
         return;
     int model = std::clamp(config->NrPersonModel.value_or_default(), 0, 2);
-    if (ImGui::Combo("人物模型", &model, "PP-HumanSeg\0YOLO11n-seg\0YuNet（仅面部）\0"))
+    if (ImGui::Combo("Person model", &model, "PP-HumanSeg\0YOLO11n-seg\0YuNet (faces only)\0"))
     {
         config->NrPersonModel = model;
         DlssNr::AmdBridge::InvalidateHistory();
     }
-    HelpMarker("只会运行当前选中的模型。PP-HumanSeg（默认）和 YOLO11n-seg 可以检测完整人体；YuNet"
-               "\n会在检测到的每张人脸周围生成柔和的椭圆蒙版，因此头发和衣物仍会执行全部处理遍数。较小、侧转或"
-               "\n被遮挡的人脸可能无法检测到。在一台 8 核桌面 CPU 上测得的单次蒙版生成耗时约为：6 毫秒、"
-               "\n40 毫秒和 2 毫秒。修改模型后会重新启动模型。");
+    HelpMarker("Only the chosen model runs. PP-HumanSeg (default) and YOLO11n-seg cover the whole body; YuNet"
+               "\nkeeps a soft oval on each face it finds, so hair and clothes take every pass. Small, turned or"
+               "\nhidden faces can be missed. CPU time per mask, measured on an 8-core desktop CPU: about 6 ms,"
+               "\n40 ms and 2 ms. A change restarts the model.");
     if (model == 2)
     {
         const unsigned size = DlssNr::Person::Face::BoundedSize(config->NrFaceInputSize.value_or_default());
         int choice = size == 384 ? 1 : size == 416 ? 2 : size == 448 ? 3 : 0;
         static const char* sizes[] = { "320", "384", "416", "448" };
-        if (ImGui::Combo("面部输入尺寸", &choice, sizes, 4))
+        if (ImGui::Combo("Face input size", &choice, sizes, 4))
         {
             config->NrFaceInputSize = choice == 1 ? 384 : choice == 2 ? 416 : choice == 3 ? 448 : 320;
             DlssNr::AmdBridge::InvalidateHistory();
         }
-        HelpMarker("YuNet 检测整张画面时使用的输入尺寸。尺寸越大，越容易检测到较小的人脸，但 CPU 开销也越高"
-                   "\n默认值为 320。");
+        HelpMarker("The size YuNet sees the whole frame at. Larger finds smaller faces and costs more CPU time."
+                   "\n320 by default.");
     }
     const auto bounded = DlssNr::Person::Settings { config->NrPersonStrength.value_or_default(),
                                                     config->NrPersonDetailGain.value_or_default(),
                                                     config->NrPersonDebugMask.value_or_default() }
                              .Bounded();
     float strength = bounded.strength, detail = bounded.detail;
-    if (ImGui::SliderFloat("人物强度", &strength, 0.0f, 1.0f, "%.2f"))
+    if (ImGui::SliderFloat("Person strength", &strength, 0.0f, 1.0f, "%.2f"))
         config->NrPersonStrength = strength;
-    HelpMarker("人物蒙版区域中实际应用的 NR 效果强度：1 表示使用人物保留的处理结果，0 表示完全使用游戏原始"
-               "\n画面。此参数在稳定器和 RenoDX 合成之前生效，后两者仍会继续处理最终结果。");
-    if (ImGui::SliderFloat("人物细节", &detail, 0.0f, 1.0f, "%.2f"))
+    HelpMarker("How much of NR's change reaches the people in the mask: 1 the pass they keep, 0 the game's own"
+               "\npicture there. Before the stabilizer and RenoDX's composition, which still act on the result.");
+    if (ImGui::SliderFloat("Person detail", &detail, 0.0f, 1.0f, "%.2f"))
         config->NrPersonDetailGain = detail;
-    HelpMarker("只降低 NR 为人物增加的精细细节，整体光照和颜色变化不受影响。1 表示保留全部细节"
-               "\n。此设置作用于整个人物蒙版区域，而不只是皮肤或面部。");
+    HelpMarker("Lowers only the fine detail NR adds to people; its broader light and colour stay. 1 leaves it."
+               "\nThe whole person mask, not skin or faces.");
     bool overlay = bounded.debugMask;
-    if (ImGui::Checkbox("显示人物蒙版", &overlay))
+    if (ImGui::Checkbox("Show person mask", &overlay))
         config->NrPersonDebugMask = overlay;
-    HelpMarker("将人物蒙版显示为绿色，方便查看检测结果以及蒙版如何跟随运动。启用期间，日志会每隔"
-               "\n两秒输出一条有关人物蒙版的信息。");
+    HelpMarker("Tints the mask green, to see what is found and how it follows motion. While on, the log gets a"
+               "\nline about the masks every two seconds.");
     if (passes < 2 && strength == 1.f && detail == 1.f && !overlay)
-        ImGui::TextWrapped("仅运行一遍时，需要降低强度或细节参数，人物保护才会产生实际效果。");
+        ImGui::TextWrapped("One pass: lower the strength or the detail for the protection to do anything.");
     if (const auto status = DlssNr::AmdBridge::PersonStatus(); !status.empty())
         ImGui::TextDisabled("%s", status.c_str());
 }
@@ -318,21 +318,21 @@ static void PersonProtectionControls(Config* config, UINT passes)
 // the rest apply on the next frame.
 static bool RenoChoice(std::string_view key, const char* label, int* v, int lo, int hi)
 {
-    if (key.ends_with("风格"))
-        return ImGui::Combo(label, v, "标准\0自然\0电影\0");
+    if (key.ends_with("Style"))
+        return ImGui::Combo(label, v, "Standard\0Natural\0Cinematic\0");
     static const std::pair<std::string_view, const char*> combos[] = {
-        { "MochizukiRenoTransferMode", "受限比例\0一致\0" },
+        { "MochizukiRenoTransferMode", "Bounded ratio\0Consistent\0" },
         { "MochizukiRenoDetailStability", "Auto\0Off\0Always\0" },
-        { "MochizukiRenoLookUpsample", "Auto\0Edge-aware\0经典模式\0Area input\0" },
+        { "MochizukiRenoLookUpsample", "Auto\0Edge-aware\0Classic\0Area input\0" },
         { "MochizukiRenoLookStabilize", "Off\0Static\0Motion\0" },
         { "MochizukiRenoSdrBlackRestore", "Auto\0Every block\0Smooth\0Off\0" },
         { "MochizukiRenoDisplayPedestal", "Auto\0Always\0Smooth\0Off\0" },
-        { "MochizukiReno编码格式Mode", "经典模式\0Anchored\0Auto\0Display\0" },
+        { "MochizukiRenoCodecMode", "Classic\0Anchored\0Auto\0Display\0" },
         { "MochizukiRenoSourceEncoding", "From the format\0SDR\0Linear\0PQ\0" },
         { "MochizukiRenoFeedMode", "Auto\0Content meter\0Game exposure\0" },
         { "MochizukiRenoNormGovernor", "Off\0Slew\0Stable\0" },
-        { "MochizukiRenoPassesMode", "传统模式\0快速模式\0" },
-        { "MochizukiRenoFastMethod", "Extrapolation\0Feedback\0Hybrid\0Edit strength\0" },
+        { "MochizukiRenoPassesMode", "Legacy\0Fast\0" },
+        { "MochizukiRenoFastMethod", "Extrapolation\0Feedback\0Hybrid\0Edit strength\0Interleaved\0" },
     };
     for (const auto& [name, items] : combos)
         if (key == name)
@@ -390,7 +390,7 @@ static void MochizukiRenoGroup(Config* config, int wanted, std::string_view only
 #undef MZR_F
 #undef MZR_U
 #undef MZR_B
-    if (only.empty() && wanted == 2 && ImGui::TreeNode("快速模式选项"))
+    if (only.empty() && wanted == 2 && ImGui::TreeNode("Fast mode options"))
     {
         static constexpr std::string_view keys[] = {
             "MochizukiRenoFastMethod",           "MochizukiRenoFastExtrapolationPasses",
@@ -398,7 +398,8 @@ static void MochizukiRenoGroup(Config* config, int wanted, std::string_view only
             "MochizukiRenoFastExtrapolationHaloLimit", "MochizukiRenoFastFeedbackHaloLimit",
             "MochizukiRenoFastHybridHaloLimit",  "MochizukiRenoFastExtrapolationFine",
             "MochizukiRenoFastFeedbackFine",     "MochizukiRenoFastHybridFine",
-            "MochizukiRenoFastEditStrength",
+            "MochizukiRenoFastEditStrength",     "MochizukiRenoFastInterleavedPasses",
+            "MochizukiRenoFastInterleavedPreset", "MochizukiRenoFastInterleavedDepth",
         };
         for (const auto key : keys)
             MochizukiRenoGroup(config, 2, key);
@@ -496,7 +497,7 @@ static void MochizukiNetworkControls(Config* config)
     const auto data = Util::DllPath().parent_path() / L"dlssnr-amd";
     const bool smallModel = std::filesystem::exists(data / L"dlssnr-small.bin", ec);
     const bool experimentalFiles =
-        smallModel && std::filesystem::exists(data / L"aco" / L"experimental" / L"shaders" / L"fixed-attention.txt", ec);
+        smallModel && std::filesystem::exists(data / L"aco" / L"small-optimized" / L"shaders" / L"fixed-attention.txt", ec);
     const bool optimizedFiles = std::filesystem::exists(data / L"aco" / L"optimized" / L"dlssnr-optimized.delta", ec);
 
     const bool int4 = config->MochizukiInt4.value_or_default();
@@ -511,10 +512,10 @@ static void MochizukiNetworkControls(Config* config)
     };
     const Choice choices[] = {
         { "CC_SMALL_FP8", smallModel ? nullptr : "Needs dlssnr-amd\\dlssnr-small.bin, the model of NVIDIA's 310.9.16 DLL." },
-        { "CC_SMALL_FP8_EXPERIMENTAL", fp16Net             ? "Runs FP8 matrices, which only an RX 9000 has."
-                                       : !aco              ? "Needs ACO machine code (Performance and advanced)."
-                                       : !experimentalFiles ? "Needs dlssnr-amd\\aco\\experimental and the 310.9.16 model."
-                                                            : nullptr },
+        { "CC_SMALL_FP8_OPTIMIZED", fp16Net             ? "Runs FP8 matrices, which only an RX 9000 has."
+                                    : !aco              ? "Needs ACO machine code (Performance and advanced)."
+                                    : !experimentalFiles ? "Needs dlssnr-amd\\aco\\small-optimized and the 310.9.16 model."
+                                                         : nullptr },
         { "CC_SILVER_AARDWOLD", nullptr },
         { "CC_SILVER_AARDWOLD_OPTIMIZED", fp16Net         ? "Made for the RX 9000 only."
                                           : !aco          ? "Needs ACO machine code (Performance and advanced)."
@@ -539,23 +540,35 @@ static void MochizukiNetworkControls(Config* config)
         }
         ImGui::EndCombo();
     }
-    HelpMarker("当前运行的 NR 神经网络，名称与 NVIDIA DLL 中的名称一致，具体如下："
-               "\nCC_SMALL_FP8：310.9.16 版本使用的模型，默认模型，也是速度最快的模型。"
-               "\nCC_SMALL_FP8_EXPERIMENTAL：mochizuki 优化加速后的模型，画面效果会有一定差异。"
-               "\nCC_SILVER_AARDWOLD：310.8 版本使用的模型。"
-               "\nCC_SILVER_AARDWOLD_OPTIMIZED：mochizuki 优化加速后的 310.8 模型，画面效果非常接近原版。"
-               "\n后面两种加速模型在 RX 9000 系列显卡上需要启用 ACO；首次运行时会根据已安装的模型生成对应权重。"
-               "\n切换模型时，会在几秒钟内构建另一套网络，同时当前网络继续运行，"
-               "\n无需重启游戏。");
+    HelpMarker("The network NR runs, by its name in NVIDIA's DLL, as mochizuki's NR Control lists them."
+               "\nCC_SMALL_FP8: the model of 310.9.16, the default and fastest."
+               "\nCC_SMALL_FP8_OPTIMIZED: that model made faster by mochizuki; its picture differs somewhat."
+               "\nCC_SILVER_AARDWOLD: the model of 310.8."
+               "\nCC_SILVER_AARDWOLD_OPTIMIZED: the 310.8 model made faster by mochizuki, its picture very close."
+               "\nThe two faster ones need ACO on an RX 9000; their weights are made from the installed model the"
+               "\nfirst time. Switching builds the other network in a few seconds while the current one keeps"
+               "\nrunning; no restart.");
+    if (current == 1)
+    {
+        // Quality, Performance, Ultra Performance: MochizukiSmallOptimizedLayers 0, 2, 3 (1, Balanced, runs Quality)
+        const uint32_t v = config->MochizukiSmallOptimizedLayers.value_or_default();
+        int layers = v >= 3 ? 2 : v == 2 ? 1 : 0;
+        if (ImGui::Combo("Optimized layers##small", &layers, "Quality\0Performance\0Ultra Performance\0"))
+            config->MochizukiSmallOptimizedLayers = layers == 2 ? 3u : layers == 1 ? 2u : 0u;
+        HelpMarker("How far CC_SMALL_FP8_OPTIMIZED goes. Quality (default): as before. Performance: fixed"
+                   "\nattention on the first block and, at 4K-class frames, fewer keys in some attention heads."
+                   "\nUltra Performance (the fastest): also int4 layers in the middle of the network. The picture"
+                   "\nmoves a little further from CC_SMALL_FP8's at each level. A change rebuilds the network.");
+    }
     if (current == 3)
     {
         int layers = int(std::min(config->MochizukiOptimizedLayers.value_or_default(), 3u));
-        if (ImGui::Combo("优化层", &layers, "画质\0均衡\0性能\0极致性能\0"))
+        if (ImGui::Combo("Optimized layers", &layers, "Quality\0Balanced\0Performance\0Ultra Performance\0"))
             config->MochizukiOptimizedLayers = uint32_t(layers);
-        HelpMarker("控制 CC_SILVER_AARDWOLD_OPTIMIZED 模型的优化程度；所有等级的画面效果都与原版 CC_SILVER_AARDWOLD 接近。"
-                   "\n画质：不使用 INT4 层。均衡：对部分编码器、注意力层和前馈层使用 INT4。"
-                   "\n性能：还会对最前面的全分辨率层使用固定注意力优化。极致"
-                   "\n性能（默认，速度最快）：进一步增加 INT4 层。修改此选项会重新构建网络。");
+        HelpMarker("How far CC_SILVER_AARDWOLD_OPTIMIZED goes; every level stays close to CC_SILVER_AARDWOLD's"
+                   "\npicture. Quality: no int4 layers. Balanced: int4 on some encoder, attention and feed-forward"
+                   "\nlayers. Performance: also fixed attention on the first full-resolution layers. Ultra"
+                   "\nPerformance (default, the fastest): also more int4 layers. A change rebuilds the network.");
     }
 }
 
@@ -563,13 +576,14 @@ static void ResetMochizuki(Config* c)
 {
     // The keys the page no longer shows (no effect in the RenoDX stage) go back to their defaults too.
     Unset(c->MochizukiHistoryStrength, c->MochizukiStabilizerStrength, c->MochizukiStabilizerThreshold,
-          c->MochizukiInt4, c->MochizukiOptimizedLayers, c->MochizukiOriginalModel, c->MochizukiExperimental, c->MochizukiCascadeDetail,
+          c->MochizukiInt4, c->MochizukiOptimizedLayers, c->MochizukiOriginalModel, c->MochizukiExperimental, c->MochizukiSmallOptimizedLayers, c->MochizukiCascadeDetail,
           c->MochizukiAntiHalo,
           c->MochizukiJitterHistory, c->MochizukiAntiHaloStrength, c->MochizukiPassEstimate, c->MochizukiApplyModel,
           c->MochizukiUseDepth, c->MochizukiDynamicResolution, c->MochizukiPreprocess, c->MochizukiPreprocessExposure,
           c->MochizukiPreprocessBias, c->MochizukiPreprocessCurve, c->MochizukiPreprocessContrast,
           c->MochizukiPreprocessSaturation, c->MochizukiLayerMode, c->MochizukiNoiseEveryFrame,
-          c->MochizukiStyleGrade, c->MochizukiHistoryPrecision, c->MochizukiPreprocessInverse);
+          c->MochizukiStyleGrade, c->MochizukiStyleGradeAcceleration, c->MochizukiHistoryPrecision,
+          c->MochizukiPreprocessInverse);
 #define MZR_F(name, def, lo, hi, group, label, member, help) Unset(c->name);
 #define MZR_U MZR_F
 #define MZR_B MZR_F
@@ -618,19 +632,19 @@ static void ResetDaniel(Config* c)
 template <class Reset> static void ResetAllButton(const char* runtime, Config* config, Reset reset)
 {
     ImGui::SameLine();
-    if (ImGui::SmallButton("全部重置"))
+    if (ImGui::SmallButton("Reset all"))
         ImGui::OpenPopup("Reset all##nr");
     if (ImGui::BeginPopup("Reset all##nr"))
     {
-        ImGui::Text("将此页面上的所有 %s 设置恢复为默认值？", runtime);
-        ImGui::TextDisabled("保存设置后，下次启动游戏时仍会保留这些设置。");
-        if (ImGui::Button("重置"))
+        ImGui::Text("Put every %s setting on this page back to its default?", runtime);
+        ImGui::TextDisabled("Save Settings keeps it for the next start.");
+        if (ImGui::Button("Reset"))
         {
             reset(config);
             ImGui::CloseCurrentPopup();
         }
         ImGui::SameLine();
-        if (ImGui::Button("取消"))
+        if (ImGui::Button("Cancel"))
             ImGui::CloseCurrentPopup();
         ImGui::EndPopup();
     }
@@ -652,30 +666,30 @@ static void MochizukiBuildProgress(Config* config, uint32_t network)
             progress = 0.12f + 0.85f * (info.build_total ? float(info.build_done) / info.build_total : 0.f);
         if (stage == 6 && network == 3)
             ImGui::TextColored(ImVec4(1.0f, 0.8f, 0.0f, 1.0f),
-                               "正在检查 RX 6000 系列显卡的网络：更换新驱动后，每条 GPU 流水线都需要单独编译"
-                               "\n，首次编译与游戏运行相互独立。由于流水线规模较大，可能需要"
-                               "\n半小时甚至更长时间；准备完成后 NR 会显示状态。");
+                               "Checking the RX 6000 network: on a new driver every pipeline is compiled"
+                               "\nonce apart from the game first. Its pipelines are large: this can take"
+                               "\nhalf an hour or more; NR shows when it is ready.");
         else if (stage == 6)
             ImGui::TextColored(ImVec4(1.0f, 0.8f, 0.0f, 1.0f),
-                               "正在检查 RX 7000 系列显卡的网络：更换新驱动后，每条 GPU 流水线都需要单独编译"
-                               "\n，首次编译与游戏运行相互独立。此过程通常需要 1～2 分钟；"
-                               "\n准备完成后 NR 会显示状态。");
+                               "Checking the RX 7000 network: on a new driver every pipeline is compiled"
+                               "\nonce apart from the game first. This takes 1 to 2 minutes; NR shows"
+                               "\nwhen it is ready.");
         else
             ImGui::TextColored(ImVec4(1.0f, 0.8f, 0.0f, 1.0f),
-                               "正在构建神经网络：构建期间 NR 暂时不可用。首次构建可能需要一分钟，"
-                               "\n可能需要一分钟，后续构建通常只需几秒钟。");
+                               "Building the network: NR shows when it is ready. The first build in a"
+                               "\ngame can take a minute; the next ones a few seconds.");
         char label[128];
         if (stage == 4 && info.build_total)
-            std::snprintf(label, sizeof label, MenuLocale::Text("流水线 %u / %u"), info.build_done,
+            std::snprintf(label, sizeof label, MenuLocale::Text("pipelines %u / %u"), info.build_done,
                           info.build_total);
         else
             std::snprintf(label, sizeof label, "%s",
-                          MenuLocale::Text(stage == 2   ? "正在读取模型权重"
-                                           : stage == 3 ? "正在上传模型权重"
-                                           : stage == 5 ? "正在完成"
-                                           : stage == 6 ? (network == 3 ? "正在检查 RX 6000 流水线"
-                                                                        : "正在检查 RX 7000 流水线")
-                                                        : "正在准备"));
+                          MenuLocale::Text(stage == 2   ? "reading the weights"
+                                           : stage == 3 ? "uploading the weights"
+                                           : stage == 5 ? "finishing"
+                                           : stage == 6 ? (network == 3 ? "checking the RX 6000 pipelines"
+                                                                        : "checking the RX 7000 pipelines")
+                                                        : "planning"));
         ImGui::ProgressBar(progress, ImVec2(-1.0f, 0.0f), label);
     }
 }
@@ -730,20 +744,20 @@ static void Rdna2NetworkSection()
 {
     static bool saved = false;
     static constexpr const char* vitValues[] = { "1", "0", "2", "3", "4" };
-    static constexpr const char* vitNames[] = { "关闭（画质最完整）", "每个模型执行一次（默认）", "每隔 2 次任务执行", "每隔 3 次任务执行",
-                                                "每隔 4 次任务执行" };
+    static constexpr const char* vitNames[] = { "Off (cleanest)", "Per model (default)", "Every 2nd job", "Every 3rd job",
+                                                "Every 4th job" };
     static constexpr const char* resValues[] = { "auto", "3840x2160", "2560x1440", "1920x1080", "1707x960", "1280x720" };
-    static constexpr const char* resNames[] = { "自动（输出分辨率）", "3840 x 2160", "2560 x 1440", "1920 x 1080",
+    static constexpr const char* resNames[] = { "Auto (output size)", "3840 x 2160", "2560 x 1440", "1920 x 1080",
                                                 "1707 x 960", "1280 x 720" };
-    static constexpr const char* layoutNames[] = { "混合模式（推荐）", "经典模式" };
-    static constexpr const char* splitNames[] = { "关闭", "2 帧（推荐）", "3 帧（更高 FPS）" };
+    static constexpr const char* layoutNames[] = { "Hybrid (recommended)", "Classic" };
+    static constexpr const char* splitNames[] = { "Off", "2 frames (recommended)", "3 frames (more FPS)" };
 
     if (auto section = ScopedCollapsingHeader("RDNA2 network##rdna2section"); section.IsHeaderOpen())
     {
         size_t vit = Rdna2IndexOf(Rdna2IniRead("vit_every", "0"), vitValues, std::size(vitValues), 1);
         if (Rdna2Combo("ViT skip", vit, vitNames, std::size(vitNames),
-                       "在间隔任务中重复使用视觉 Transformer 上一次的计算结果：速度更快，但精度会略有降低。"
-                       "\n关闭时，每次任务都会重新计算，以获得最完整的画质。每个模型执行一次是运行时的默认设置。"))
+                       "Reuses the vision transformer's previous result on the jobs in between: faster, slightly less"
+                       "\nexact. Off runs it on every job for the cleanest picture. Per model is the runtime's default."))
         {
             Rdna2IniWrite("vit_every", vitValues[vit]);
             saved = true;
@@ -751,8 +765,8 @@ static void Rdna2NetworkSection()
 
         size_t res = Rdna2IndexOf(Rdna2IniRead("model_res", "auto"), resValues, std::size(resValues), 0);
         if (Rdna2Combo("Network resolution", res, resNames, std::size(resNames),
-                       "神经网络运行时使用的分辨率。自动模式会根据输出分辨率确定尺寸。分辨率越低，速度越快，"
-                       "\n但画面也会越柔和。"))
+                       "The resolution the network runs at. Auto takes it from the output size. Lower is faster"
+                       "\nand softer."))
         {
             Rdna2IniWrite("model_res", resValues[res]);
             saved = true;
@@ -773,8 +787,8 @@ static void Rdna2NetworkSection()
         std::error_code otherEc;
         if (known && std::filesystem::is_directory(other, otherEc) &&
             Rdna2Combo("Network layout", layout, layoutNames, std::size(layoutNames),
-                       "混合模式（推荐）使用 nr_data_h15 权重，经典模式使用 nr_data 权重。只有最后一级"
-                       "\n文件夹名称会发生变化。"))
+                       "Hybrid (recommended) runs the nr_data_h15 weights, Classic the nr_data ones. Only the last"
+                       "\nfolder of data_dir changes."))
         {
             Rdna2IniWrite("data_dir", dataDir.substr(0, sep + 1) + (layout == 1 ? "nr_data" : "nr_data_h15"));
             saved = true;
@@ -784,12 +798,12 @@ static void Rdna2NetworkSection()
         size_t split = 0;
         ImGui::BeginDisabled();
         Rdna2Combo("Split network", split, splitNames, std::size(splitNames),
-                   "暂不可用：将神经网络分散到多帧执行会导致画质问题。\n此功能将在后续版本中加入。");
+                   "Not available yet: spreading the network over several frames caused quality problems.\nIt will be added in a later version.");
         ImGui::EndDisabled();
-        ImGui::TextDisabled("将在后续版本推出（目前存在画质问题）。");
+        ImGui::TextDisabled("Coming in a later version (quality problems).");
 
         if (saved)
-            ImGui::TextColored(ImVec4(.4f, .9f, .4f, 1.f), "已保存，重启游戏后生效。");
+            ImGui::TextColored(ImVec4(.4f, .9f, .4f, 1.f), "Saved - restart the game to apply.");
     }
 }
 
@@ -808,12 +822,18 @@ static void RuntimeCombo(Config* config)
         { Kind::Daniel, "daniel", "danielblnc", L"dlssnr_amd_pass1.dll" },
         { Kind::Lmxxf, "lmxxf", "lmxxf", L"LmxxfNrRuntime.dll" },
         { Kind::Mochizuki, "mochizuki", "mochizuki", L"MochizukiNrRuntime.dll" },
-        { Kind::Lmxxf, "rdna2", "RDNA2（HexNeural）", L"Rdna2NrRuntime.dll" },
+        { Kind::Lmxxf, "rdna2", "RDNA2 (HexNeural)", L"Rdna2NrRuntime.dll" },
     };
     std::error_code ec;
     const auto dir = Util::DllPath().parent_path();
     bool installed[std::size(runtimes)] {};
     int count = 0;
+    if (const char* note = DlssNr::Backend::LinuxUnavailableNote())
+    {
+        ImGui::PushStyleColor(ImGuiCol_Text, ImVec4(1.f, .45f, .35f, 1.f));
+        ImGui::TextWrapped("%s", note);
+        ImGui::PopStyleColor();
+    }
     for (size_t i = 0; i < std::size(runtimes); ++i)
         count += installed[i] = std::filesystem::exists(dir / runtimes[i].file, ec);
     if (count < 2)
@@ -829,7 +849,7 @@ static void RuntimeCombo(Config* config)
     for (const auto& r : runtimes)
         if (isPicked(r))
             preview = r.label;
-    if (ImGui::BeginCombo("NR 运行后端", preview))
+    if (ImGui::BeginCombo("NR runtime", preview))
     {
         for (size_t i = 0; i < std::size(runtimes); ++i)
             if (installed[i] && ImGui::Selectable(runtimes[i].label, isPicked(runtimes[i])))
@@ -842,17 +862,17 @@ static void RuntimeCombo(Config* config)
     if (picked != running || fileChanged)
     {
         ImGui::SameLine();
-        ImGui::TextColored(ImVec4(1.f, 0.8f, 0.f, 1.f), "（保存并重启）");
+        ImGui::TextColored(ImVec4(1.f, 0.8f, 0.f, 1.f), "(save and restart)");
     }
-    HelpMarker("danielblnc：AMD 平台的 DLSS-NR 运行时，支持下方列出的全部控制选项。"
-               "\nlmxxf：开源 HIP 内核，在游戏自身的任务队列中运行，并且在超分辨率之前"
-               "\n执行。提供细节、颜色和调试视图设置。"
-               "\nmochizuki：开源 Vulkan 神经网络，在独立设备上运行。拥有独立的处理"
-               "\n位置、处理遍数、分辨率、强度和模型控制选项。"
-               "\nRDNA2（HexNeural）：使用 Rdna2NrRuntime.dll，为 RX 6000 系列显卡提供 lmxxf 接口；"
-               "\n使用 lmxxf 对应的控制选项。"
-               "\n\n所选后端会保存到 NrBackend 配置项。点击保存设置并重启"
-               "\n游戏后即可切换后端。");
+    HelpMarker("danielblnc: the DLSS-NR-on-AMD runtime, every control below."
+               "\nlmxxf: open-source HIP kernels in the game's own queue, before Super"
+               "\nResolution only. Detail, colour and debug view."
+               "\nmochizuki: open-source Vulkan network on its own device. Its own processing"
+               "\npoint, passes, resolution, strengths and model controls."
+               "\nRDNA2 (HexNeural): Rdna2NrRuntime.dll, the lmxxf interface for RX 6000;"
+               "\nthe lmxxf controls apply."
+               "\n\nThe choice is stored as NrBackend. Press Save Settings and restart the"
+               "\ngame to switch.");
 }
 
 // The Basic page: the few settings people change from game to game. Every one of them is also on the Neural page,
@@ -861,21 +881,21 @@ void RenderBasicMenu(Config* config)
 {
     using DlssNr::Backend::Kind;
     bool enabled = config->DlssNrEnabled.value_or_default();
-    if (ImGui::Checkbox("启用 NR", &enabled))
+    if (ImGui::Checkbox("Enable NR", &enabled))
         config->DlssNrEnabled = enabled;
     if (!enabled)
         if (const auto note = DlssNr::AmdBridge::StandDownNote(); !note.empty())
             ImGui::TextColored(ImVec4(1.f, .45f, .35f, 1.f), "%s", note.c_str());
     bool present = config->DlssNrPresent.value_or_default();
-    if (ImGui::Checkbox("独立 NR（无需超分）", &present))
+    if (ImGui::Checkbox("NR without upscaling (D3D9/D3D11/D3D12/Vulkan/OpenGL)", &present))
         config->DlssNrPresent = present;
-    HelpMarker("当游戏没有使用超分辨率功能时，可直接对 D3D9、D3D11、D3D12、Vulkan 或 OpenGL 画面运行 NR。"
-               "\n需要使用 danielblnc AMD 运行时，并包含 HUD 显示功能。"
-               "\n使用 FidelityFX 估算运动信息。D3D11 在条件允许时会使用已绑定且可供着色器读取的深度缓冲区。"
-               "\n驱动允许时，Vulkan 会与 D3D12 共享图像；否则需要回读到主机内存，会增加延迟。"
-               "\n传统 D3D9 设备需要通过系统内存复制每一帧；D3D9Ex 则可以与 D3D12 共享画面。"
-               "\nOpenGL 需要将 OptiScaler 安装为 opengl32.dll，并与 D3D12 共享后备缓冲区。"
-               "\n检测到场景切换时会重置历史记录；在受支持的版本中，运行时噪声种子保持固定。");
+    HelpMarker("Runs NR on the D3D9, D3D11, D3D12, Vulkan or OpenGL frame when the game has no upscaler."
+               "\nRequires the danielblnc AMD runtime. The HUD is included."
+               "\nFidelityFX estimates motion. D3D11 uses a bound shader-readable depth buffer when available."
+               "\nVulkan shares the image with D3D12 when the driver permits; otherwise host readback adds latency."
+               "\nA classic D3D9 device copies each frame through system memory; D3D9Ex shares it with D3D12."
+               "\nOpenGL needs OptiScaler installed as opengl32.dll and shares the back buffer with D3D12."
+               "\nScene cuts reset history; the runtime noise seed is fixed on supported versions.");
 
     RuntimeCombo(config);
     const Kind kind = DlssNr::Backend::ActiveKindFromConfig();
@@ -893,10 +913,10 @@ void RenderBasicMenu(Config* config)
     else if (kind == Kind::Lmxxf)
     {
         float transfer = config->DlssNrTransferStrength.value_or_default();
-        if (ImGui::SliderFloat("细节强度", &transfer, 0.0f, 2.0f, "%.2f"))
+        if (ImGui::SliderFloat("Detail strength", &transfer, 0.0f, 2.0f, "%.2f"))
             config->DlssNrTransferStrength = transfer;
-        HelpMarker("模型细节传递到最终画面的强度。数值超过 1 时，细节增强效果会被放大，"
-                   "\n最高在数值为 2 时达到原始效果的两倍。");
+        HelpMarker("How much of the model's detail reaches the frame. Above 1 it is"
+                   "\nexaggerated, up to twice its size at 2.");
     }
     else if (kind == Kind::Daniel)
     {
@@ -904,13 +924,13 @@ void RenderBasicMenu(Config* config)
         static bool editing = false;
         if (!editing)
             strength = config->AmdEffectStrength.value_or_default() * 100.f;
-        ImGui::SliderFloat("效果强度", &strength, 0, 200, "%.0f%%");
+        ImGui::SliderFloat("Effect strength", &strength, 0, 200, "%.0f%%");
         editing = ImGui::IsItemActive();
         // Committed on release: each change restarts the model's history.
         if (ImGui::IsItemDeactivatedAfterEdit())
             config->AmdEffectStrength = strength / 100.f;
-        HelpMarker("神经网络处理结果应用到最终画面的比例。100% 是"
-                   "\n运行时的默认值；0% 则完全保留游戏原始画面。");
+        HelpMarker("How much of the network's result reaches the frame. 100% is the"
+                   "\nruntime's own default; 0% leaves the frame as the game drew it.");
     }
 
     // Style: each runtime's own control, the same help as on the full page
@@ -919,20 +939,20 @@ void RenderBasicMenu(Config* config)
     else if (kind == Kind::Lmxxf)
     {
         int style = int(std::min(config->LmxxfStyle.value_or_default(), 2u));
-        if (ImGui::Combo("风格", &style, "标准\0自然\0电影\0"))
+        if (ImGui::Combo("Style", &style, "Standard\0Natural\0Cinematic\0"))
             config->LmxxfStyle = uint32_t(style);
-        HelpMarker("神经网络自身的处理配置。标准模式是 NVIDIA 的默认配置；自然模式是"
-                   "\nlmxxf 内核此前内置的配置。修改此选项会重新构建模型，"
-                   "\n可能产生一到两秒的短暂卡顿。");
+        HelpMarker("The model's own processing profiles. Standard is NVIDIA's default; Natural is"
+                   "\nthe one lmxxf's kernels had built in before. Changing it rebuilds the model,"
+                   "\na pause of a second or two.");
     }
     else if (kind == Kind::Daniel)
     {
         int style = std::clamp(config->AmdStyle.value_or_default(), 0, 2);
-        if (ImGui::Combo("风格", &style, "标准\0自然\0电影\0"))
+        if (ImGui::Combo("Style", &style, "Standard\0Natural\0Cinematic\0"))
             config->AmdStyle = style;
-        HelpMarker("danielblnc 风格：指定神经网络采用的画面风格，与其独立覆盖层中的设置一致。"
-                   "\n修改此选项会重置模型的历史记录。"
-                   "\n\n需要 danielblnc 0.4.0 或更高版本的运行时。");
+        HelpMarker("danielblnc's Style: the look the network is asked for, as in his own overlay."
+                   "\nChanging it restarts the model's history."
+                   "\n\nNeeds the danielblnc runtime 0.4.0 or later.");
     }
 
     // Exposure: the game's own, or measured from the frame. Which looks right depends on the game.
@@ -943,7 +963,7 @@ void RenderBasicMenu(Config* config)
                          : kind == Kind::Lmxxf   ? config->LmxxfAutoExposure.value_or_default()
                                                  : !config->AmdUseGameExposure.value_or_default();
         int exposure = automatic ? 1 : 0;
-        if (ImGui::Combo("曝光", &exposure, "游戏\0自动\0"))
+        if (ImGui::Combo("Exposure", &exposure, "Game\0Auto\0"))
         {
             if (kind == Kind::Mochizuki)
             {
@@ -956,9 +976,9 @@ void RenderBasicMenu(Config* config)
             else
                 config->AmdUseGameExposure = exposure == 0;
         }
-        HelpMarker("神经网络处理画面时使用的亮度。游戏模式使用游戏提供的曝光值；"
-                   "\n自动模式则直接从画面中测量曝光。如果画面出现偏绿、颗粒感，"
-                   "\n或者过暗、过亮，可以尝试切换另一种模式。");
+        HelpMarker("The brightness the network sees the frame at. Game uses the exposure the game"
+                   "\nhands over; Auto measures it from the frame. If the picture turns green, grainy,"
+                   "\ntoo dark or too bright, try the other one.");
     }
 
     // Passes: Legacy runs the network once a pass, Fast once a frame with its change strengthened (Extrapolation
@@ -966,22 +986,22 @@ void RenderBasicMenu(Config* config)
     if (kind == Kind::Mochizuki)
     {
         int mode = int(std::min(config->MochizukiRenoPassesMode.value_or_default(), 1u));
-        if (ImGui::Combo("遍数模式", &mode, "传统模式\0快速模式\0"))
+        if (ImGui::Combo("Passes mode", &mode, "Legacy\0Fast\0"))
         {
             config->MochizukiRenoPassesMode = uint32_t(mode);
             if (mode == 1)
                 config->MochizukiRenoFastMethod = 0u;
         }
-        HelpMarker("传统模式：每一遍都会运行一次神经网络，并将上一遍的结果作为输入。"
-                   "\n快速模式：每帧只运行一次神经网络，再通过外推方式增强本次处理效果，"
-                   "\n使效果接近多遍处理的结果（外推），耗时约等于运行一遍模型。");
+        HelpMarker("Legacy: the network runs once for every pass, each on the last one's result."
+                   "\nFast: the network runs once a frame and its change is pushed as far as the passes"
+                   "\nwould take it (Extrapolation), for about the cost of one pass.");
         static int shown = 1;
         static bool editing = false;
         if (!editing)
             shown = mode == 1 ? int(config->MochizukiRenoFastExtrapolationPasses.value_or_default() + 0.5f)
                               : int(config->MochizukiRenoPasses.value_or_default());
         shown = std::clamp(shown, 1, 4);
-        ImGui::SliderInt("遍数", &shown, 1, 4);
+        ImGui::SliderInt("Passes", &shown, 1, 4);
         editing = ImGui::IsItemActive();
         // Committed on release: a Legacy pass count rebuilds the network.
         if (ImGui::IsItemDeactivatedAfterEdit())
@@ -989,12 +1009,12 @@ void RenderBasicMenu(Config* config)
             config->MochizukiRenoPasses = uint32_t(shown);
             config->MochizukiRenoFastExtrapolationPasses = float(shown);
         }
-        HelpMarker("神经网络的处理效果应用多少遍。遍数越多，效果越强；"
-                   "\n在传统模式下，每增加一遍都需要额外运行一次神经网络。");
+        HelpMarker("How many times the network's change is applied. More passes, a stronger effect;"
+                   "\nin Legacy each one costs another run of the network.");
     }
     ImGui::Spacing();
     NeuralPassLine(config, nullptr);
-    ImGui::TextDisabled("其他设置请在高级选项中调整。");
+    ImGui::TextDisabled("Everything else is under Advanced.");
 }
 
 void RenderMenu(Config* config, float menuResScale)
@@ -1003,13 +1023,13 @@ void RenderMenu(Config* config, float menuResScale)
     // DLSS Neural Rendering -----------------------------
     ImGui::Spacing();
     // Open from the start: it is the whole of the Neural tab.
-    if (auto ch = ScopedCollapsingHeader("DLSS 神经渲染", ImGuiTreeNodeFlags_DefaultOpen); ch.IsHeaderOpen())
+    if (auto ch = ScopedCollapsingHeader("DLSS Neural Rendering", ImGuiTreeNodeFlags_DefaultOpen); ch.IsHeaderOpen())
     {
         ScopedIndent indent {};
         ImGui::Spacing();
 
         bool enabled = config->DlssNrEnabled.value_or_default();
-        if (ImGui::Checkbox("启用 NR", &enabled))
+        if (ImGui::Checkbox("Enable NR", &enabled))
             config->DlssNrEnabled = enabled;
         // The same binding as Neural Rendering in Keybinds, with a state and ID of its own.
         ImGui::SameLine(0.0f, 16.0f * menuResScale);
@@ -1022,50 +1042,50 @@ void RenderMenu(Config* config, float menuResScale)
                 ImGui::PopStyleColor();
             }
         bool present = config->DlssNrPresent.value_or_default();
-        if (ImGui::Checkbox("独立 NR（无需超分）", &present))
+        if (ImGui::Checkbox("NR without upscaling (D3D9/D3D11/D3D12/Vulkan/OpenGL)", &present))
             config->DlssNrPresent = present;
-        HelpMarker("当游戏没有使用超分辨率功能时，可直接对 D3D9、D3D11、D3D12、Vulkan 或 OpenGL 画面运行 NR。"
-                   "\n需要使用 danielblnc AMD 运行时，并包含 HUD 显示功能。"
-                   "\n使用 FidelityFX 估算运动信息。D3D11 在条件允许时会使用已绑定且可供着色器读取的深度缓冲区。"
-                   "\n驱动允许时，Vulkan 会与 D3D12 共享图像；否则需要回读到主机内存，会增加延迟。"
-                   "\n传统 D3D9 设备需要通过系统内存复制每一帧；D3D9Ex 则可以与 D3D12 共享画面。"
-                   "\nOpenGL 需要将 OptiScaler 安装为 opengl32.dll，并与 D3D12 共享后备缓冲区。"
-                   "\n检测到场景切换时会重置历史记录；在受支持的版本中，运行时噪声种子保持固定。");
+        HelpMarker("Runs NR on the D3D9, D3D11, D3D12, Vulkan or OpenGL frame when the game has no upscaler."
+                   "\nRequires the danielblnc AMD runtime. The HUD is included."
+                   "\nFidelityFX estimates motion. D3D11 uses a bound shader-readable depth buffer when available."
+                   "\nVulkan shares the image with D3D12 when the driver permits; otherwise host readback adds latency."
+                   "\nA classic D3D9 device copies each frame through system memory; D3D9Ex shares it with D3D12."
+                   "\nOpenGL needs OptiScaler installed as opengl32.dll and shares the back buffer with D3D12."
+                   "\nScene cuts reset history; the runtime noise seed is fixed on supported versions.");
         if (const auto kind = DlssNr::Backend::ActiveKindFromConfig();
             present && !DlssNr::Backend::PresentRuntimeSupported())
             ImGui::TextColored(ImVec4(0.95f, 0.70f, 0.20f, 1.0f), "%s",
                                kind == DlssNr::Backend::Kind::Off
-                                   ? "独立 NR 功能支持 danielblnc 和 mochizuki 运行时。当前 NrBackend"
-                                     "设置为关闭，因此本次游戏运行不会执行 NR。"
-                                   : "独立 NR 功能支持 danielblnc 和 mochizuki 运行时。lmxxf"
-                                     "必须在超分辨率调用过程中运行，因此没有超分辨率功能的游戏无法使用 NR。");
+                                   ? "NR without upscaling runs on the danielblnc and mochizuki runtimes. NrBackend"
+                                     "\nis off, so this session runs no NR."
+                                   : "NR without upscaling runs on the danielblnc and mochizuki runtimes. lmxxf runs"
+                                     "\ninside an upscaler call, so a game without one gets no NR.");
         if (present && State::Instance().currentFeature != nullptr &&
             DlssNr::Backend::MochizukiPlacementNow() != DlssNr::Backend::MochizukiPlace::Present)
             ImGui::TextColored(
                 ImVec4(0.95f, 0.70f, 0.20f, 1.0f), "%s",
-                "当前游戏使用了超分辨率功能，NR 会在超分辨率处理过程中运行。即使启用了独立 NR，仍会设置 XeFG 的"
-                "帧生成运动矢量选项；如果在此游戏中不需要该功能，请将独立 NR 关闭。");
+                "This game has an upscaler, and NR runs inside it. NR without upscaling still sets XeFG's"
+                "\nmotion vector options for frame generation; turn it off for this game.");
         // Up here beside the switches people try first, not under the mochizuki page's model controls.
         if (DlssNr::Backend::ActiveKindFromConfig() == DlssNr::Backend::Kind::Mochizuki)
             MochizukiNetworkControls(config);
 
         bool badge = config->DlssNrBadge.value_or_default();
-        if (ImGui::Checkbox("NR 运行状态标识", &badge))
+        if (ImGui::Checkbox("NR ON badge", &badge))
             config->DlssNrBadge = badge;
 
-        HelpMarker("启用神经渲染时，会在画面角落显示 NR ON 状态标识，"
-                   "方便通过截图或录像确认功能是否正在运行。关闭 NR 后，标识会自动消失，"
-                   "无需重启游戏即可生效。");
+        HelpMarker("Puts the \"NR ON\" badge in a corner of the frame while Neural Rendering"
+                   "\nruns, so a screenshot or a video says it was on. It goes away by itself"
+                   "\nwhen NR is switched off, and needs no restart.");
 
         if (badge)
         {
-            static const char* cornerNames[] = { "左上角", "右上角", "左下角", "右下角" };
+            static const char* cornerNames[] = { "Top left", "Top right", "Bottom left", "Bottom right" };
             int corner = (int) std::min<uint32_t>(config->DlssNrBadgeCorner.value_or_default(), 3);
-            if (ImGui::Combo("标识位置", &corner, cornerNames, IM_ARRAYSIZE(cornerNames)))
+            if (ImGui::Combo("Badge corner", &corner, cornerNames, IM_ARRAYSIZE(cornerNames)))
                 config->DlssNrBadgeCorner = (uint32_t) corner;
 
             float badgeScale = config->DlssNrBadgeScale.value_or_default();
-            if (ImGui::SliderFloat("标识大小", &badgeScale, 0.5f, 3.0f, "%.1fx"))
+            if (ImGui::SliderFloat("Badge size", &badgeScale, 0.5f, 3.0f, "%.1fx"))
                 config->DlssNrBadgeScale = std::clamp(badgeScale, 0.5f, 3.0f);
         }
 
@@ -1078,127 +1098,127 @@ void RenderMenu(Config* config, float menuResScale)
         {
             HGap(0.12f);
             ImGui::TextDisabled("lmxxf");
-            HelpMarker("NR 运行后端: lmxxf (open-source HIP kernels, same-frame execution)."
+            HelpMarker("NR runtime: lmxxf (open-source HIP kernels, same-frame execution)."
                        "\nNrBackend in OptiScaler.ini picks the runtime; restart after changing it.");
             ResetAllButton("lmxxf", config, ResetLmxxf);
 
-            NeuralPassLine(config, "游戏命令队列每帧花费在模型上的 GPU 时间：包括复制模型输入数据、"
-                                   "等待 HIP 内核在游戏命令列表的两个阶段之间执行，"
-                                   "以及应用处理结果所需的时间。\n\n"
-                                   "FPS 数值等于 1000 除以这段耗时，表示模型单独运行时\n"
-                                   "理论上每秒能够处理多少帧。实际游戏帧率会更低，因为\n"
-                                   "每帧的其他渲染工作同样需要时间。");
+            NeuralPassLine(config, "GPU time the game's queue spends on the model each frame: copying its"
+                                   "\ninputs, waiting while the HIP kernels run between the two halves of"
+                                   "\nthe game's command list, and applying the result."
+                                   "\n\nThe fps is 1000 divided by that time: how many frames per second the"
+                                   "\nmodel alone could keep up with. The game runs slower than that, because"
+                                   "\nthe rest of the frame takes time too.");
 
             std::error_code iniEc;
             if (std::wcscmp(DlssNr::Backend::LmxxfRuntimeFile(), L"Rdna2NrRuntime.dll") == 0 &&
                 std::filesystem::exists(Rdna2IniPath(), iniEc))
                 Rdna2NetworkSection();
 
-            ImGui::SeparatorText("时域处理");
+            ImGui::SeparatorText("Temporal");
             bool temporal = config->LmxxfTemporal.value_or_default();
-            if (ImGui::Checkbox("时域历史记录", &temporal))
+            if (ImGui::Checkbox("Temporal history", &temporal))
                 config->LmxxfTemporal = temporal;
-            HelpMarker("每一遍处理还会读取上一帧自身的处理结果，并根据游戏的"
-                       "运动矢量进行位置偏移。这样可以让运动中的画面效果更加稳定，尤其适用于多遍处理。"
-                       "关闭后，每一帧都会独立处理，不使用上一帧的历史结果。");
+            HelpMarker("Each pass also reads its own result from the previous frame, moved along the game's"
+                       "\nmotion vectors. Keeps the effect steadier in motion, most of all with several passes."
+                       "\nOff runs every frame on its own.");
             ImGui::BeginDisabled(!temporal);
             float smooth = config->LmxxfSmoothStrength.value_or_default();
-            if (ImGui::SliderFloat("平滑强度", &smooth, 0.0f, 1.0f, "%.2f"))
+            if (ImGui::SliderFloat("Smoothing", &smooth, 0.0f, 1.0f, "%.2f"))
                 config->LmxxfSmoothStrength = smooth;
-            HelpMarker("当当前结果与上一帧差异较小时，会将当前结果与上一帧进行混合。"
-                       "用于消除模型在连续帧之间产生的轻微闪烁，同时保留真实的画面变化，"
-                       "数值为 0 时关闭此功能。数值过高可能产生短暂拖影。"
+            HelpMarker("Where the result differs little from the previous frame's, blends it toward that frame."
+                       "\nTakes out the small flicker the model leaves from frame to frame; real changes pass"
+                       "\nthrough. 0 turns it off. Higher values can leave a short trail."
                        "\nWith \"Smooth the effect only\" it acts on the model's change alone.");
             float threshold = config->LmxxfSmoothThreshold.value_or_default();
-            if (ImGui::SliderFloat("平滑阈值", &threshold, 1.0f, 32.0f, "%.0f / 255"))
+            if (ImGui::SliderFloat("Smoothing threshold", &threshold, 1.0f, 32.0f, "%.0f / 255"))
                 config->LmxxfSmoothThreshold = threshold;
-            HelpMarker("闪烁判定阈值：以满亮度的 1/255 为单位，超过该差异后将不再视为闪烁。");
+            HelpMarker("Largest difference, in 1/255 of full brightness, that still counts as flicker.");
             bool smoothResidual = config->LmxxfSmoothResidual.value_or_default();
-            if (ImGui::Checkbox("仅平滑效果", &smoothResidual))
+            if (ImGui::Checkbox("Smooth the effect only", &smoothResidual))
                 config->LmxxfSmoothResidual = smoothResidual;
-            HelpMarker("只将模型产生的变化与上一帧进行混合。游戏原始画面仍会"
-                       "原样传递给超分辨率处理，因此原有细节能够得到保留。");
+            HelpMarker("Blends only the model's change toward the previous frame. The game's own picture reaches"
+                       "\nthe upscaler as it arrived, so its detail stays.");
             ImGui::EndDisabled();
-            ImGui::SeparatorText("效果");
+            ImGui::SeparatorText("Effect");
             int passes = std::clamp(int(config->DlssNrPasses.value_or_default()), 1, 3);
             {
                 bool original = config->LmxxfOriginalModel.value_or_default();
-                if (ImGui::Checkbox("旧版模型", &original))
+                if (ImGui::Checkbox("Old model", &original))
                     config->LmxxfOriginalModel = original;
-                HelpMarker("关闭：使用 NVIDIA 310.9.16 DLL 中的新模型（lmxxf 0.44 的 Small 模型），"
-                           "安装 native-game-tiled-assets\\small 后，速度大约提升三分之一；如果没有安装该资源，"
-                           "仍会继续使用旧模型，并且支持任意遍数。"
-                           "开启：使用 lmxxf 之前采用的 71 层模型。切换选项会重新构建模型。");
+                HelpMarker("Off: the new model of NVIDIA's 310.9.16 DLL (lmxxf 0.44's Small), about a third"
+                           "\nfaster, when native-game-tiled-assets\\small is installed (without it the old"
+                           "\none runs anyway), with any number of passes."
+                           "\nOn: the 71-block model lmxxf ran before. Switching rebuilds the model.");
             }
-            if (ImGui::SliderInt("遍数", &passes, 1, 3))
+            if (ImGui::SliderInt("Passes", &passes, 1, 3))
                 config->DlssNrPasses = uint32_t(passes);
-            HelpMarker("将模型处理后的结果再次输入模型，以获得更强的处理效果。"
-                       "每增加一遍，都会为每帧增加一次完整的模型 GPU 处理耗时。");
+            HelpMarker("Runs the model again on its own output, for a stronger effect."
+                       "\nEach pass adds the model's whole GPU time to every frame.");
             ImGui::BeginDisabled(passes != 3);
             bool estimate = config->LmxxfPassEstimate.value_or_default();
-            if (ImGui::Checkbox("估算第三遍", &estimate))
+            if (ImGui::Checkbox("Estimate pass 3", &estimate))
                 config->LmxxfPassEstimate = estimate;
             ImGui::EndDisabled();
-            HelpMarker("启用三遍处理时，实际运行前两遍，再根据两遍结果之间的变化推算第三遍："
-                       "GPU 耗时大约减少三分之一，同时尽可能接近真实的第三遍处理效果。");
+            HelpMarker("With three passes, runs two and works out the third from the change between them:"
+                       "\nabout a third less GPU time, close to a real third pass.");
             ImGui::BeginDisabled(passes < 2);
             bool skin = config->LmxxfSkinProtect.value_or_default();
-            if (ImGui::Checkbox("保护皮肤", &skin))
+            if (ImGui::Checkbox("Protect skin", &skin))
                 config->LmxxfSkinProtect = skin;
             ImGui::EndDisabled();
-            HelpMarker("启用两遍或三遍处理时，肤色区域会保留第一遍的处理结果，避免人脸"
-                       "继续受到额外遍数的处理。此功能依据颜色识别，而不是识别人脸，因此棕色和橙色"
-                       "区域也会受到保护，例如泥土、木材和偏暖色调的阴影。");
+            HelpMarker("With two or three passes, skin-coloured areas keep the first pass's result, so faces"
+                       "\ndo not take the extra passes. It goes by colour, not by faces: brown and orange"
+                       "\nsurfaces such as earth, wood or warm shadows are protected too.");
             int style = int(std::min(config->LmxxfStyle.value_or_default(), 2u));
-            if (ImGui::Combo("风格", &style, "标准\0自然\0电影\0"))
+            if (ImGui::Combo("Style", &style, "Standard\0Natural\0Cinematic\0"))
                 config->LmxxfStyle = uint32_t(style);
-            HelpMarker("神经网络自身的处理配置。标准模式是 NVIDIA 的默认配置；自然模式是"
-                       "\nlmxxf 内核此前内置的配置。修改此选项会重新构建模型，"
-                       "\n可能产生一到两秒的短暂卡顿。");
+            HelpMarker("The model's own processing profiles. Standard is NVIDIA's default; Natural is"
+                       "\nthe one lmxxf's kernels had built in before. Changing it rebuilds the model,"
+                       "\na pause of a second or two.");
             bool autoExposure = config->LmxxfAutoExposure.value_or_default();
-            if (ImGui::Checkbox("自动曝光", &autoExposure))
+            if (ImGui::Checkbox("Auto exposure", &autoExposure))
                 config->LmxxfAutoExposure = autoExposure;
-            HelpMarker("自动曝光：从当前画面测量白点并提供给模型，适用于"
-                       "输出线性颜色非常暗的游戏场景（例如《天国：拯救 2》的夜晚），"
-                       "可用于改善模型产生颗粒感或绿色偏色的问题。默认关闭。");
+            HelpMarker("Auto exposure: gives the model a white point measured from the frame, for games that"
+                       "\nhand very dark linear colour (KCD2 at night) where the model shows grain or a green"
+                       "\ntint. Off by default.");
             float transfer = config->DlssNrTransferStrength.value_or_default();
-            if (ImGui::SliderFloat("细节强度", &transfer, 0.0f, 2.0f, "%.2f"))
+            if (ImGui::SliderFloat("Detail strength", &transfer, 0.0f, 2.0f, "%.2f"))
                 config->DlssNrTransferStrength = transfer;
-            HelpMarker("模型细节传递到最终画面的强度。数值超过 1 时，细节增强效果会被放大，"
-                       "\n最高在数值为 2 时达到原始效果的两倍。");
+            HelpMarker("How much of the model's detail reaches the frame. Above 1 it is"
+                       "\nexaggerated, up to twice its size at 2.");
             float colour = config->DlssNrColourStrength.value_or_default();
-            if (ImGui::SliderFloat("颜色强度", &colour, 0.0f, 2.0f, "%.2f"))
+            if (ImGui::SliderFloat("Colour strength", &colour, 0.0f, 2.0f, "%.2f"))
                 config->DlssNrColourStrength = colour;
-            HelpMarker("模型产生的颜色变化应用到最终画面的强度。数值超过 1 时，颜色变化会被放大，"
-                       "\n最高在数值为 2 时达到原始效果的两倍。");
+            HelpMarker("How much of the model's colour change reaches the frame. Above 1 it is"
+                       "\nexaggerated, up to twice its size at 2.");
             RenoCompositionControls(config);
-            ImGui::SeparatorText("人物保护");
+            ImGui::SeparatorText("Person protection");
             PersonProtectionControls(config, UINT(passes));
-            ImGui::SeparatorText("速度");
+            ImGui::SeparatorText("Speed");
             bool vitReuse = config->LmxxfVitReuse.value_or_default();
-            if (ImGui::Checkbox("静态场景复用", &vitReuse))
+            if (ImGui::Checkbox("Reuse on still scenes", &vitReuse))
                 config->LmxxfVitReuse = vitReuse;
-            HelpMarker("在画面没有发生变化的区域，重复使用模型之前的部分计算结果，而不是"
-                       "重新运行模型。摄像机静止时可以提高少量 FPS，画面运动时则没有明显收益。"
-                       "此功能会轻微损失画质，并且仅支持单遍处理。");
+            HelpMarker("Where the picture has not changed, reuses part of the model's previous work instead of"
+                       "\nrunning it again: a few fps more when the camera stands still, nothing in motion."
+                       "\nSlightly lossy. Works with one pass only.");
             bool compact = config->LmxxfCompact1080.value_or_default();
-            if (ImGui::Checkbox("紧凑型 1080 档", &compact))
+            if (ImGui::Checkbox("Compact 1080 tier", &compact))
                 config->LmxxfCompact1080 = compact;
-            HelpMarker("对于使用 1080 档的输入，将模型处理高度从 1152 行调整为 1088 行，速度约提升 4%。"
-                       "画质会有轻微损失，主要影响画面底部。修改此选项会重新构建模型。"
-                       "新模型始终使用 NVIDIA 的 1152 行处理高度。");
-            ImGui::SeparatorText("查看");
+            HelpMarker("For inputs that use the 1080 tier: runs it on 1088 rows instead of 1152, about 4% faster."
+                       "\nSlightly lossy, most at the bottom of the picture. Changing it rebuilds the model."
+                       "\nThe new model always runs NVIDIA's 1152 rows.");
+            ImGui::SeparatorText("Inspect");
             int debugView = std::clamp(int(config->DlssNrDebugView.value_or_default()), 0, 4);
-            if (ImGui::Combo("调试视图", &debugView,
-                             "关闭\0模型输入画面\0仅显示模型输出\0差异对比（×20）\0色调\0"))
+            if (ImGui::Combo("Debug view", &debugView,
+                             "Off\0What the model sees\0Model output alone\0Difference (x20)\0Tint\0"))
                 config->DlssNrDebugView = uint32_t(debugView);
 
-            if (ImGui::TreeNode("信息"))
+            if (ImGui::TreeNode("Info"))
             {
                 ImGui::TextWrapped("%s", DlssNr::AmdBridge::Status().c_str());
                 VulkanSeamLine();
-                ImGui::TextWrapped("此功能仅在超分辨率之前运行，因此如果游戏正在使用光线重构，"
-                                   "将不会执行 NR。此功能针对 1080p 或更低的渲染分辨率设计。");
+                ImGui::TextWrapped("Runs before Super Resolution only, so a game driving Ray Reconstruction"
+                                   " gets no NR. Built for a render resolution of 1080p or less.");
                 ImGui::TreePop();
             }
             return;
@@ -1213,16 +1233,16 @@ void RenderMenu(Config* config, float menuResScale)
         {
             HGap(0.12f);
             ImGui::TextDisabled("mochizuki");
-            HelpMarker("NR 运行后端：mochizuki（在独立设备上运行的开源 Vulkan 神经网络，"
-                       "支持同帧执行）。OptiScaler.ini 中的 NrBackend 用于选择运行后端；修改后"
-                       "需要重启游戏才能生效。");
+            HelpMarker("NR runtime: mochizuki (open-source Vulkan network on a device of its own,"
+                       "\nsame-frame execution). NrBackend in OptiScaler.ini picks the runtime; restart after"
+                       "\nchanging it.");
             ResetAllButton("mochizuki", config, ResetMochizuki);
-            NeuralPassLine(config, "游戏命令队列每帧花费在模型上的 GPU 时间：包括复制模型输入数据、"
-                                   "等待 Vulkan 神经网络在游戏命令列表的两个阶段之间执行，"
-                                   "以及将处理结果复制回来的时间。\n\n"
-                                   "FPS 数值等于 1000 除以这段耗时，表示模型单独运行时\n"
-                                   "理论上每秒能够处理多少帧。实际游戏帧率会更低，因为\n"
-                                   "每帧的其他渲染工作同样需要时间。");
+            NeuralPassLine(config, "GPU time the game's queue spends on the model each frame: copying its"
+                                   "\ninputs, waiting while the Vulkan network runs between the two halves of"
+                                   "\nthe game's command list, and copying the result back."
+                                   "\n\nThe fps is 1000 divided by that time: how many frames per second the"
+                                   "\nmodel alone could keep up with. The game runs slower than that, because"
+                                   "\nthe rest of the frame takes time too.");
             // The RX 7000's network (no FP8 there: mauri870's port to FP16 matrices) or the RX 6000's (no matrices
             // either: the same network, its matrices emulated in ALU), or why it stays off.
             std::string fp16Off;
@@ -1234,43 +1254,43 @@ void RenderMenu(Config* config, float menuResScale)
             {
                 ImGui::TextColored(ImVec4(1.0f, 0.35f, 0.35f, 1.0f), "%s network off: %s", offCard, fp16Off.c_str());
                 if (!std::strcmp(offCard, "RX 6000"))
-                    HelpMarker("RX 6000 系列显卡的神经网络运行前，运行时会单独编译所有 GPU 流水线，"
-                               "此过程不会占用游戏运行流程。由于其中一条流水线编译失败，为避免游戏崩溃，NR 将保持关闭。"
-                               "检测结果会针对当前驱动保存到 dlssnr-amd\\rdna2-check.txt；安装新驱动后"
-                               "会重新检测。详细信息请查看 mochizuki_nr.log。");
+                    HelpMarker("Before the RX 6000 network runs, the runtime compiles every one of its pipelines"
+                               "\nonce, apart from the game. One of them failed, so NR stays off rather than crash."
+                               "\nThe verdict is kept for this driver (dlssnr-amd\\rdna2-check.txt); a new driver is"
+                               "\nchecked again. mochizuki_nr.log has the details.");
                 else
-                    HelpMarker("RX 7000 系列显卡的神经网络运行前，运行时会检查驱动对 GPU 矩阵的"
-                               "布局方式，并单独编译所有 GPU 流水线，此过程不会占用游戏运行流程。其中一条"
-                               "流水线编译失败，因此为避免画面异常或游戏崩溃，NR 将保持关闭。检测结果"
-                               "会针对当前驱动保存到 dlssnr-amd\\rdna3-check.txt；安装新驱动后会重新检测。"
-                               "详细信息请查看 mochizuki_nr.log。");
+                    HelpMarker("Before the RX 7000 network runs, the runtime checks how the driver lays out the GPU's"
+                               "\nmatrices and compiles every one of its pipelines once, apart from the game. One of"
+                               "\nthose failed, so NR stays off rather than draw a wrong picture or crash. The verdict"
+                               "\nis kept for this driver (dlssnr-amd\\rdna3-check.txt); a new driver is checked again."
+                               "\nmochizuki_nr.log has the details.");
             }
             else if (network == 3 && MochizukiInt8())
             {
-                ImGui::TextColored(ImVec4(0.95f, 0.70f, 0.20f, 1.0f), "RX 6000（实验性，INT8 网络）");
-                HelpMarker("RX 6000 不支持 FP8，也没有矩阵运算单元，因此这里运行 RX 7000 的网络，"
-                           "\n其中大部分矩阵运算采用 8 位整数点积：相比 FP16 版本速度约提升 10%，"
-                           "\n但速度仍远低于 RX 9000 或 RX 7000。FP16 版本位于"
-                           "\n性能与高级选项中。"
-                           "\n实验性功能：如果画面异常或游戏出现卡顿，请关闭 NR 并反馈问题。");
+                ImGui::TextColored(ImVec4(0.95f, 0.70f, 0.20f, 1.0f), "RX 6000 (experimental, INT8 network)");
+                HelpMarker("The RX 6000 has neither FP8 nor matrix units, so this runs the RX 7000's network"
+                           "\nwith most of its matrices worked out in 8-bit integer dot products: about a tenth faster"
+                           "\nthan its FP16 form, still much slower than on an RX 9000 or RX 7000. The FP16 form is"
+                           "\nunder Performance and advanced."
+                           "\nExperimental: if the picture looks wrong or the game stutters, turn NR off and report it.");
             }
             else if (network == 3)
             {
-                ImGui::TextColored(ImVec4(0.95f, 0.70f, 0.20f, 1.0f), "RX 6000（实验性，FP16 网络）");
-                HelpMarker("RX 6000 不支持 FP8，也没有矩阵运算单元，因此这里运行 RX 7000 的 FP16"
-                           "\n网络，使用普通 FP16 点积执行矩阵运算：速度明显较慢，"
-                           "\n低于 RX 9000 或 RX 7000，并且在 1080p 下额外占用约 2 GB 显存。所有 GPU 流水线"
-                           "\n都会在首次构建前单独编译，不占用游戏运行流程。"
-                           "\n实验性功能：如果画面异常或游戏出现卡顿，请关闭 NR 并反馈问题。");
+                ImGui::TextColored(ImVec4(0.95f, 0.70f, 0.20f, 1.0f), "RX 6000 (experimental, FP16 network)");
+                HelpMarker("The RX 6000 has neither FP8 nor matrix units, so this runs the RX 7000's FP16"
+                           "\nnetwork with its matrices worked out in ordinary FP16 dot products: much slower"
+                           "\nthan on an RX 9000 or RX 7000, and about 2 GB more VRAM at 1080p. Every pipeline"
+                           "\nwas compiled once apart from the game before the first build."
+                           "\nExperimental: if the picture looks wrong or the game stutters, turn NR off and report it.");
             }
             else if (network)
             {
-                ImGui::TextColored(ImVec4(0.95f, 0.70f, 0.20f, 1.0f), "RX 7000（实验性，FP16 网络%s）",
+                ImGui::TextColored(ImVec4(0.95f, 0.70f, 0.20f, 1.0f), "RX 7000 (experimental, FP16 network%s)",
                                    network == 2 ? ", ACO" : "");
-                HelpMarker("RX 7000 不支持 FP8，因此这里运行 mauri870 移植的 FP16 版本网络，"
-                           "\n使用 FP16 矩阵运算：速度低于 RX 9000，并且在 1080p 下额外占用约 2 GB 显存。GPU 的"
-                           "\n矩阵布局和所有流水线都已在首次构建前完成检查。"
-                           "\n实验性功能：如果画面异常，请关闭 NR 并反馈问题。");
+                HelpMarker("The RX 7000 has no FP8, so this runs mauri870's port of the network to FP16"
+                           "\nmatrices: slower than on an RX 9000, and about 2 GB more VRAM at 1080p. The GPU's"
+                           "\nmatrix layout and every pipeline were checked before the first build."
+                           "\nExperimental: if the picture looks wrong, turn NR off and report it.");
             }
             MochizukiBuildProgress(config, network);
 
@@ -1281,39 +1301,39 @@ void RenderMenu(Config* config, float menuResScale)
                 const std::string placementKey = config->MochizukiPlacement.value_or_default();
                 int placement = !_stricmp(placementKey.c_str(), "after") ? 1 : !_stricmp(placementKey.c_str(), "present") ? 2 : 0;
                 static const int startedWith = placement;
-                if (ImGui::Combo("处理位置", &placement,
-                                 "超分辨率之前\0超分辨率之后\0最终画面（Present）\0"))
+                if (ImGui::Combo("Processing point", &placement,
+                                 "Before the upscaler\0After the upscaler\0At Present (finished picture)\0"))
                     config->MochizukiPlacement = placement == 1 ? "after" : placement == 2 ? "present" : "before";
                 if (placement != startedWith)
                 {
                     ImGui::SameLine();
-                    ImGui::TextColored(ImVec4(1.f, 0.8f, 0.f, 1.f), "（保存并重启）");
+                    ImGui::TextColored(ImVec4(1.f, 0.8f, 0.f, 1.f), "(save and restart)");
                 }
                 else if (placement && DlssNr::Backend::MochizukiPlacementNow() == DlssNr::Backend::MochizukiPlace::BeforeSr)
-                    ImGui::TextColored(warning, "当前处理路径会在超分辨率之前运行 NR。");
-                HelpMarker("适用于使用超分辨率的原生 D3D12 游戏。如果没有超分辨率功能，上方的独立 NR 会在"
-                           "\n最终画面（Present）阶段运行。D3D11、Vulkan 和 D3D9 路径会在超分辨率之前运行。"
-                           "\n之前：在渲染分辨率画面上处理，使用游戏的运动矢量；性能开销最低，但超分辨率"
-                           "\n处理接收到的是经过 NR 处理的画面。这是默认模式。"
-                           "\n之后：在超分辨率或光线重构的输出画面上，以显示分辨率运行，因此"
-                           "\n性能开销更高；使用游戏的运动矢量，并保留超分辨率处理后的细节。"
-                           "\n最终画面：在帧生成之前处理完整画面，包括 HUD，使用显示"
-                           "\n分辨率；运动信息来自光流，并且仅支持 SDR 后备缓冲区。使用帧生成的"
-                           "\nHUD 修复功能时，生成的帧可能不会包含 NR 效果。"
-                           "\n稳定器、注视点 NR 和人物保护功能必须使用“之前”模式。");
+                    ImGui::TextColored(warning, "This route runs NR before the upscaler.");
+                HelpMarker("With an upscaler, on a native D3D12 game. Without one, NR without upscaling above is At"
+                           "\nPresent. The D3D11, Vulkan and D3D9 routes run before the upscaler."
+                           "\nBefore: on the render resolution frame, the game's motion vectors; cheapest, the upscaler"
+                           "\nthen sees NR's picture. The default."
+                           "\nAfter: on the upscaler's or Ray Reconstruction's output, at display resolution, so it"
+                           "\ncosts more; the game's motion vectors. Keeps the upscaler's detail."
+                           "\nAt Present: on the finished picture before frame generation, HUD included, at display"
+                           "\nresolution; motion from optical flow, SDR back buffers only. With frame generation's"
+                           "\nHUD fix the generated frames may not carry NR."
+                           "\nThe stabilizer, foveated NR and person protection need Before.");
             }
             // ApplyAfterRR is danielblnc's placement, which mochizuki ignores, so it is only cleared on request.
             if (config->DlssNrApplyAfterRR.value_or_default())
             {
-                ImGui::TextColored(warning, "ApplyAfterRR 当前已启用。此设置用于 danielblnc；mochizuki 使用自己的"
-                                            "\n处理位置设置，并且不会使用此选项。");
-                if (ImGui::Button("清除 RR 后处理设置"))
+                ImGui::TextColored(warning, "ApplyAfterRR is on. It places danielblnc; mochizuki has its own"
+                                            "\nProcessing point above and ignores it.");
+                if (ImGui::Button("Clear ApplyAfterRR"))
                 {
                     config->DlssNrApplyAfterRR = false;
                     DlssNr::AmdBridge::InvalidateHistory();
                 }
-                HelpMarker("将 ApplyAfterRR 设置为 false；切换回 danielblnc 后，它将改为在超分辨率 / 光线"
-                           "\n重构之前运行 NR。");
+                HelpMarker("Sets ApplyAfterRR to false; danielblnc then runs before Super Resolution / Ray"
+                           "\nReconstruction too, if you switch back to it.");
             }
 
             const auto liveSlider = [](const char* label, CustomOptional<float>& option, float lo, float hi)
@@ -1331,38 +1351,46 @@ void RenderMenu(Config* config, float menuResScale)
                                                                            : config->LmxxfTemporal.value_or_default();
             // Each part of the page is a header of its own, the finer groups inside it as tree nodes. "##mzsection"
             // keeps a header's ID apart from a control of the same name inside it (Passes, Person protection).
-            if (auto section = ScopedCollapsingHeader("模型##mzsection", ImGuiTreeNodeFlags_DefaultOpen);
+            if (auto section = ScopedCollapsingHeader("Model##mzsection", ImGuiTreeNodeFlags_DefaultOpen);
                 section.IsHeaderOpen())
             {
                 ScopedIndent indent {};
                 MochizukiRenoGroup(config, 1);
                 bool styleGrade = config->MochizukiStyleGrade.value_or_default();
-                if (ImGui::Checkbox("风格调色", &styleGrade))
+                if (ImGui::Checkbox("Style grade", &styleGrade))
                     config->MochizukiStyleGrade = styleGrade;
-                HelpMarker("自然和电影风格：网络输出结果会进行后期调色，处理方式类似 NVIDIA 的 DLL，"
-                           "\n因此这两种风格的视觉效果有所区别。关闭后会恢复之前的画面效果（部分游戏中"
-                           "\n差异较小）。标准风格不会进行后期调色。修改后无需重新构建模型。");
+                HelpMarker("Natural and Cinematic: the network's answer is graded afterwards, as NVIDIA's DLL"
+                           "\ndoes, so the two styles look apart. Off gives the picture they had before (little"
+                           "\ndifference in some games). Standard is not graded. No rebuild.");
+                if (styleGrade)
+                {
+                    bool accel = config->MochizukiStyleGradeAcceleration.value_or_default();
+                    if (ImGui::Checkbox("Faster grade", &accel))
+                        config->MochizukiStyleGradeAcceleration = accel;
+                    HelpMarker("The same grade worked out in one step instead of from its tables: a little less GPU"
+                               "\ntime, the picture the same but for rounding. RX 9000 only. No rebuild.");
+                }
                 FoveationControls(config);
             }
-            if (auto section = ScopedCollapsingHeader("遍数##mzsection", ImGuiTreeNodeFlags_DefaultOpen);
+            if (auto section = ScopedCollapsingHeader("Passes##mzsection", ImGuiTreeNodeFlags_DefaultOpen);
                 section.IsHeaderOpen())
             {
                 ScopedIndent indent {};
                 MochizukiRenoGroup(config, 2);
                 if (renoPasses >= 2)
-                    MochizukiRenoTree(config, "第二遍", 3);
+                    MochizukiRenoTree(config, "Pass 2", 3);
                 if (renoPasses >= 3)
-                    MochizukiRenoTree(config, "第三遍", 4);
+                    MochizukiRenoTree(config, "Pass 3", 4);
                 if (renoPasses >= 4)
-                    MochizukiRenoTree(config, "第四遍及以后", 5, "第五遍及以后也使用这些控制项。");
+                    MochizukiRenoTree(config, "Pass 4 and later", 5, "Passes 5 and later take these controls too.");
             }
-            if (auto section = ScopedCollapsingHeader("合成##mzsection", ImGuiTreeNodeFlags_DefaultOpen);
+            if (auto section = ScopedCollapsingHeader("Composition##mzsection", ImGuiTreeNodeFlags_DefaultOpen);
                 section.IsHeaderOpen())
             {
                 ScopedIndent indent {};
                 MochizukiRenoGroup(config, 6);
                 MochizukiRenoGroup(config, 8, "MochizukiRenoLookMode");
-                if (ImGui::TreeNode("画面风格细节"))
+                if (ImGui::TreeNode("Look details"))
                 {
                     ImGui::BeginDisabled(!config->MochizukiRenoLookMode.value_or_default());
                     MochizukiRenoGroup(config, 8, {}, "MochizukiRenoLookMode");
@@ -1370,47 +1398,47 @@ void RenderMenu(Config* config, float menuResScale)
                     ImGui::TreePop();
                 }
             }
-            if (auto section = ScopedCollapsingHeader("人物保护##mzsection"); section.IsHeaderOpen())
+            if (auto section = ScopedCollapsingHeader("Person protection##mzsection"); section.IsHeaderOpen())
             {
                 ScopedIndent indent {};
                 PersonProtectionControls(config, UINT(std::clamp(renoPasses, 1u, 30u)));
             }
-            if (auto section = ScopedCollapsingHeader("编码与曝光##mzsection"); section.IsHeaderOpen())
+            if (auto section = ScopedCollapsingHeader("Encoding and exposure##mzsection"); section.IsHeaderOpen())
             {
                 ScopedIndent indent {};
-                MochizukiRenoTree(config, "编码方式", 9);
-                if (ImGui::TreeNode("预处理"))
+                MochizukiRenoTree(config, "Encoding", 9);
+                if (ImGui::TreeNode("Preprocess"))
                 {
                     bool prep = config->MochizukiPreprocess.value_or_default();
-                    if (ImGui::Checkbox("启用预处理", &prep))
+                    if (ImGui::Checkbox("Enable##prep", &prep))
                         config->MochizukiPreprocess = prep;
                     HelpMarker(
-                        "改变提供给神经网络的输入画面（曝光、显示曲线、对比度、"
-                        "\n饱和度），并从网络输出结果中撤销这些变化，因此改变的是"
-                        "\n神经网络修改画面的方式，而不是直接改变最终画面。"
-                        "\n\n自动曝光适用于不会向超分辨率模块提供曝光信息的游戏，"
-                        "\n可改善画面偏绿或出现颗粒感的问题。首次启用时，神经网络会"
-                        "\n重新构建一次。自动或固定曝光会替换 RenoDX 阶段的曝光除数，曲线选项则替换其"
-                        "\n编码曲线。这是 mochizuki0323 的预处理功能。");
+                        "Changes the picture the network is shown (exposure, display curve, contrast,"
+                        "\nsaturation) and takes every change back out of its answer, so it changes how"
+                        "\nthe network edits the frame, not the frame itself."
+                        "\n\nAuto exposure helps games that do not hand their exposure to the upscaler"
+                        "\n(a frame that turns green or grainy). The first time it is on the network is"
+                        "\nrebuilt once. Auto or fixed exposure replaces the RenoDX stage's divisor, and a curve its"
+                        "\nencoding curve. mochizuki0323's Preprocess.");
                     ImGui::BeginDisabled(!prep);
                     int exposure = int(std::min(config->MochizukiPreprocessExposure.value_or_default(), 2u));
-                    if (ImGui::Combo("曝光预处理", &exposure, "关闭\0自动\0固定（仅偏移）\0"))
+                    if (ImGui::Combo("Exposure##prep", &exposure, "Off\0Auto\0Fixed (bias only)\0"))
                         config->MochizukiPreprocessExposure = uint32_t(exposure);
                     // -3..3 here: far from 0 the network sees a frame near black or white and its answer comes back
                     // blotchy. MochizukiPreprocessBias in the INI still takes -8..8.
                     DeferredSlider("Exposure bias (EV)##prep", &config->MochizukiPreprocessBias, -3.0f, 3.0f, 0.0f);
                     int curve = int(std::min(config->MochizukiPreprocessCurve.value_or_default(), 6u));
-                    if (ImGui::Combo("曲线预处理", &curve, "无\0中性\0Reinhard\0Filmic\0GT\0ACES\0AgX\0"))
+                    if (ImGui::Combo("Curve##prep", &curve, "None\0Neutral\0Reinhard\0Filmic\0GT\0ACES\0AgX\0"))
                         config->MochizukiPreprocessCurve = uint32_t(curve);
-                    DeferredSlider("对比度##prep", &config->MochizukiPreprocessContrast, 0.5f, 2.0f, 1.0f);
-                    DeferredSlider("饱和度##prep", &config->MochizukiPreprocessSaturation, 0.05f, 2.0f, 1.0f);
+                    DeferredSlider("Contrast##prep", &config->MochizukiPreprocessContrast, 0.5f, 2.0f, 1.0f);
+                    DeferredSlider("Saturation##prep", &config->MochizukiPreprocessSaturation, 0.05f, 2.0f, 1.0f);
                     bool inverse = config->MochizukiPreprocessInverse.value_or_default();
-                    if (ImGui::Checkbox("反向处理", &inverse))
+                    if (ImGui::Checkbox("Inverse##prep", &inverse))
                         config->MochizukiPreprocessInverse = inverse;
-                    HelpMarker("开启时，神经网络产生的变化会通过曲线的有界反函数还原。关闭时，则按照"
-                               "\n网络输入画面中的比例进行还原。适用于 RenoDX 阶段和 HDR 画面。");
+                    HelpMarker("On, the network's change comes back through the curve's bounded inverse. Off, as"
+                               "\nits ratio in the picture the network was shown. RenoDX stage, HDR frames.");
                     ImGui::EndDisabled();
-                    if (ImGui::SmallButton("重置##prep"))
+                    if (ImGui::SmallButton("Reset##prep"))
                     {
                         config->MochizukiPreprocessExposure = 1u;
                         config->MochizukiPreprocessBias = 0.0f;
@@ -1421,102 +1449,111 @@ void RenderMenu(Config* config, float menuResScale)
                     ImGui::TreePop();
                 }
             }
-            if (auto section = ScopedCollapsingHeader("时域处理##mzsection"); section.IsHeaderOpen())
+            if (auto section = ScopedCollapsingHeader("Temporal##mzsection"); section.IsHeaderOpen())
             {
                 ScopedIndent indent {};
                 bool temporal = temporalSet;
-                if (ImGui::Checkbox("时域历史记录", &temporal))
+                if (ImGui::Checkbox("Temporal history", &temporal))
                     config->MochizukiTemporal = temporal;
-                HelpMarker("神经网络还会读取上一帧自身的处理结果，并根据"
-                           "\n游戏的运动矢量进行位置偏移，使运动中的效果更加稳定。关闭后，每一帧"
-                           "\n都会独立处理。");
+                HelpMarker("The network also reads its own result from the previous frame, moved along the"
+                           "\ngame's motion vectors. Keeps the effect steadier in motion. Off runs every frame"
+                           "\non its own.");
                 ImGui::BeginDisabled(!temporal);
-                liveSlider("历史记录强度", config->MochizukiHistoryStrength, 0.0f, 1.0f);
-                HelpMarker("神经网络最后一个处理模块将上一帧的结果混合到当前帧的比例。"
-                           "\n数值越低，对画面变化的响应越快，稳定效果越弱。即使数值为 0，网络仍会"
-                           "\n读取历史记录；如需完全停用，请关闭时域历史记录。");
+                liveSlider("History strength", config->MochizukiHistoryStrength, 0.0f, 1.0f);
+                HelpMarker("How much of the previous frame's result the network's last block blends into this"
+                           "\none. Lower follows changes faster and steadies less. Even at 0 the network still"
+                           "\nreads the history; turn Temporal history off to drop it.");
                 bool jitterHistory = config->MochizukiJitterHistory.value_or_default();
-                if (ImGui::Checkbox("抖动对齐历史记录（实验性）", &jitterHistory))
+                if (ImGui::Checkbox("Jitter-aligned history (experimental)", &jitterHistory))
                     config->MochizukiJitterHistory = jitterHistory;
-                HelpMarker("使用超分辨率时，NR 每帧看到的画面都会发生不足一个像素的偏移（即"
-                           "\n摄像机抖动），而游戏的运动矢量不会包含这一偏移。开启后，历史记录会"
-                           "\n从上一帧实际采样的位置读取，因此细节可能更加稳定。"
-                           "\n需要启用时域历史记录。没有超分辨率功能时，此选项无效。");
+                HelpMarker("With an upscaler the frame NR sees moves by a fraction of a pixel every frame (the"
+                           "\ncamera jitter), which the game's motion vectors leave out. On, the history is"
+                           "\nfetched where the last frame's sample really was: finer detail may hold steadier."
+                           "\nNeeds Temporal history. No effect without an upscaler.");
                 ImGui::EndDisabled();
                 bool hist16 = config->MochizukiHistoryPrecision.value_or_default() != 32;
-                if (ImGui::Checkbox("16 位历史记录", &hist16))
+                if (ImGui::Checkbox("16-bit history", &hist16))
                     config->MochizukiHistoryPrecision = hist16 ? 16u : 32u;
-                HelpMarker("使用 RGBA16F 格式保存神经网络历史记录，与 NVIDIA DLL 的方式相同（显存占用减半）。关闭后保留"
-                           "\n原来的 RGBA32F 格式。RX 9000 在关闭 ACO 时仍使用 32 位格式。修改后需要重新构建网络。");
+                HelpMarker("The network's history in RGBA16F, as NVIDIA's DLL keeps it (half the memory). Off keeps"
+                           "\nRGBA32F, the picture before. An RX 9000 with ACO off keeps 32-bit. Rebuilds the network.");
                 bool noise = config->MochizukiNoiseEveryFrame.value_or_default();
-                if (ImGui::Checkbox("无运动矢量时变化噪声", &noise))
+                if (ImGui::Checkbox("Vary noise without motion vectors", &noise))
                     config->MochizukiNoiseEveryFrame = noise;
-                HelpMarker("对于没有运动矢量的帧（或关闭时域历史记录时），神经网络的噪声种子"
-                           "\n会像 NVIDIA DLL 一样逐帧变化。关闭后种子保持不变，因为没有历史记录"
-                           "\n进行平均时，变化的种子可能导致静止画面闪烁。");
-                liveSlider("稳定器", config->MochizukiStabilizerStrength, 0.0f, 1.0f);
-                HelpMarker("沿着游戏的运动矢量平滑神经渲染效果在连续帧之间产生的细微变化，"
-                           "\n处理位置在运行时之后、超分辨率之前。超过阈值的变化"
-                           "\n会直接通过，游戏原始画面不会受到影响。数值为 0 时关闭；数值过高可能"
-                           "\n使运动画面的细节变得模糊。");
+                HelpMarker("Frames without motion vectors (or with temporal history off): the network's noise seed"
+                           "\nmoves every frame, as NVIDIA's DLL does. Off keeps it still, since without a history to"
+                           "\naverage it a moving seed shimmers on a still picture.");
+                liveSlider("Stabilizer", config->MochizukiStabilizerStrength, 0.0f, 1.0f);
+                HelpMarker("Smooths small frame-to-frame changes of the neural effect along the game's motion"
+                           "\nvectors, after the runtime and before the upscaler. Changes larger than the threshold"
+                           "\npass through, and the game's own image is untouched. 0 turns it off; higher values can"
+                           "\nsoften fine detail in motion.");
                 float stabilizerThreshold = config->MochizukiStabilizerThreshold.value_or_default();
-                if (ImGui::SliderFloat("稳定器阈值", &stabilizerThreshold, 0.5f, 8.0f, "%.1f / 255"))
+                if (ImGui::SliderFloat("Stabilizer threshold", &stabilizerThreshold, 0.5f, 8.0f, "%.1f / 255"))
                     config->MochizukiStabilizerThreshold = stabilizerThreshold;
-                HelpMarker("稳定器进行平滑处理的最大帧间效果变化量，单位为 1/255。");
-                MochizukiRenoTree(config, "使用指南", 10);
+                HelpMarker("Largest frame-to-frame change of the effect, in 1/255, that the stabilizer smooths.");
+                MochizukiRenoTree(config, "Guides", 10);
             }
-            if (auto section = ScopedCollapsingHeader("性能与高级选项##mzsection"); section.IsHeaderOpen())
+            if (auto section = ScopedCollapsingHeader("Performance and advanced##mzsection"); section.IsHeaderOpen())
             {
                 ScopedIndent indent {};
                 MochizukiRenoGroup(config, 7);
-                // ACO: the RX 6000 network takes dlssnr-amd\aco-gfx103x when it is there (MochizukiNrRuntime.cpp
-                // Rdna2Aco); none is made for the RX 7000 one yet. Neither has an int4 variant.
+                // ACO: the FP16 networks take their own bundle, read once a process (MochizukiNrRuntime.cpp Rdna3Aco,
+                // Rdna2Aco); without it the key changes nothing. The installer ships aco-gfx11, aco-gfx103x only kits.
                 const bool rx6000 = fp16Net && !std::strcmp(card, "RX 6000");
-                ImGui::BeginDisabled(fp16Net && !rx6000);
+                const wchar_t* bundle = rx6000 ? L"aco-gfx103x" : L"aco-gfx11";
+                std::error_code ec;
+                const auto bundleDir = Util::DllPath().parent_path() / L"dlssnr-amd" / bundle;
+                const bool acoFiles = !fp16Net || (std::filesystem::exists(bundleDir / L"records", ec) &&
+                                                   std::filesystem::exists(bundleDir / L"shaders", ec));
+                ImGui::BeginDisabled(!acoFiles);
                 bool aco = config->MochizukiAco.value_or_default();
-                if (ImGui::Checkbox("ACO 机器码（重启生效）", &aco))
+                if (ImGui::Checkbox("ACO machine code (restart)", &aco))
                     config->MochizukiAco = aco;
                 ImGui::EndDisabled();
                 const std::string acoOff = MenuLocale::Printf(
-                    "当前显卡 %s 不支持：ACO 机器码仅适用于 RX 9000，因此驱动程序会编译"
-                    "%s 网络。", card, card);
-                HelpMarker(rx6000 ? "RX 6000：如果安装了 dlssnr-amd\\aco-gfx103x，"
-                                    "\n则运行 ACO 的 gfx10.3 机器码（实验性）；如果未安装该文件夹或关闭此选项，驱动程序会编译"
-                                    "\n网络。保存设置并重新启动游戏后生效。"
-                           : fp16Net ? acoOff.c_str()
-                                 : "使用 Linux 驱动程序编译器 ACO 预先生成的机器码运行网络，"
-                                   "\n而不是使用 AMD Windows 驱动程序进行编译：速度约提升 20%，画面效果不变。"
-                                   "\nCC_SMALL_FP8_EXPERIMENTAL 和 CC_SILVER_AARDWOLD_OPTIMIZED 需要启用此选项。作者仅在"
-                                   "\nAMD Software 26.9.2 上进行过测试；如果游戏崩溃或画面异常，请关闭此选项。"
-                                   "\n保存设置并重新启动游戏后生效。");
+                    "Not on this install: dlssnr-amd\\%s is missing, so the driver compiles\nthe %s network.",
+                    rx6000 ? "aco-gfx103x" : "aco-gfx11", card);
+                HelpMarker(!acoFiles ? acoOff.c_str()
+                           : rx6000 ? "On the RX 6000: runs ACO's gfx10.3 machine code when dlssnr-amd\\aco-gfx103x is"
+                                      "\ninstalled (experimental); without it, or with this off, the driver compiles the"
+                                      "\nnetwork. Save Settings and start the game again to apply it."
+                           : fp16Net ? "On the RX 7000: ACO's machine code runs the kernels where it is faster, while the"
+                                       "\nnetwork is between 1152x648 and 2560x1440; the driver compiles the rest. Off: the"
+                                       "\ndriver compiles the whole network, slower, useful to rule ACO out when something"
+                                       "\nlooks wrong. Save Settings and start the game again to apply it."
+                                 : "Runs the network as machine code made in advance by ACO, the Linux driver's compiler,"
+                                   "\ninstead of compiling it with AMD's Windows one: about a fifth faster, the same picture."
+                                   "\nCC_SMALL_FP8_OPTIMIZED and CC_SILVER_AARDWOLD_OPTIMIZED need it. Tested by its"
+                                   "\nauthor on AMD Software 26.9.2 only; if the game crashes or the picture is wrong, turn"
+                                   "\nit off. Save Settings and start the game again to apply it.");
                 if (rx6000)
                 {
                     bool int8 = config->MochizukiRdna2Int8.value_or_default();
-                    if (ImGui::Checkbox("INT8 网络（重启生效）", &int8))
+                    if (ImGui::Checkbox("INT8 network (restart)", &int8))
                         config->MochizukiRdna2Int8 = int8;
-                    HelpMarker("RX 6000：网络中的大部分乘积运算使用 8 位整数点积"
-                               "\n（dlssnr-amd\\shaders-rdna2-int8），速度比 FP16 快约 10%。默认开启。关闭后，"
-                               "\n或者未安装该文件夹时，将运行 FP16 网络（如果上方启用了 ACO，则使用 ACO）。"
-                               "\n保存设置并重新启动游戏后生效。");
+                    HelpMarker("On the RX 6000: most of the network's products as 8-bit integer dot products"
+                               "\n(dlssnr-amd\\shaders-rdna2-int8), about a tenth faster than FP16. On by default. Off,"
+                               "\nor without that folder, the FP16 network runs (with ACO, when it is on above)."
+                               "\nSave Settings and start the game again to apply it.");
                 }
                 // MochizukiDynamicResolution: exact, auto or always; anything else is auto, as the host sends it.
                 const std::string dynamicResolution = config->MochizukiDynamicResolution.value_or_default();
                 int drs = dynamicResolution == "exact" ? 1 : dynamicResolution == "always" ? 2 : 0;
-                if (ImGui::Combo("动态分辨率", &drs, "自动\0精确\0始终\0"))
+                if (ImGui::Combo("Dynamic resolution", &drs, "Auto\0Exact\0Always\0"))
                     config->MochizukiDynamicResolution = drs == 1 ? "exact" : drs == 2 ? "always" : "auto";
-                HelpMarker("适用于运行过程中会改变渲染分辨率的游戏。自动：当分辨率降低时，"
-                           "\n使用一个按照已检测到的最大分辨率构建的网络，"
-                           "\n处理所有帧，并在网络支持的分辨率范围内调整；网络耗时将按照"
-                           "\n最大分辨率计算。精确：每种分辨率都会重新构建网络，"
-                           "\n每次重建时会有一到两秒无法使用 NR。始终：从第一帧开始采用自动模式，"
-                           "\n并且在游戏以其他尺寸重新创建缓冲区时也会进行调整。");
+                HelpMarker("For games that change their render resolution as they run. Auto: once it drops"
+                           "\nbelow the game's colour buffer, one network, built for the largest resolution"
+                           "\nseen, serves every frame, which moves inside it; the network then costs that"
+                           "\nlargest resolution's time. Exact: the network is rebuilt for each resolution, a"
+                           "\nsecond or two without NR every time. Always: as Auto from the first frame, also"
+                           "\nwhen the game makes its buffers again at another size.");
                 bool networkOnly = !config->MochizukiApplyModel.value_or_default();
-                if (ImGui::Checkbox("仅运行网络（不应用效果）", &networkOnly))
+                if (ImGui::Checkbox("Network only (no effect)", &networkOnly))
                     config->MochizukiApplyModel = !networkOnly;
-                HelpMarker("以完整的性能开销运行神经网络，但显示游戏原始画面，方便"
-                           "\n测量网络开销，或比较启用与关闭效果时的画面。");
+                HelpMarker("Runs the network at its full cost but shows the frame as the game drew it, to"
+                           "\nmeasure the cost or compare with and without the effect.");
             }
-            if (auto section = ScopedCollapsingHeader("信息##mzsection"); section.IsHeaderOpen())
+            if (auto section = ScopedCollapsingHeader("Info##mzsection"); section.IsHeaderOpen())
             {
                 ScopedIndent indent {};
                 ImGui::TextWrapped("%s", DlssNr::AmdBridge::Status().c_str());
@@ -1526,48 +1563,51 @@ void RenderMenu(Config* config, float menuResScale)
                 if (MochizukiNrInfo info {}; DlssNr::Backend::LmxxfBackend::MochizukiInfo(info))
                 {
                     if (info.building)
-                        ImGui::TextDisabled("正在构建神经网络；构建完成前，画面将直接通过。");
+                        ImGui::TextDisabled("Building the network; frames pass through until it is ready.");
                     if (info.model_w)
-                        ImGui::Text(info.max_passes == 1 ? "网络分辨率 %ux%u，输入画面 %ux%u，处理 %u 遍"
-                                                         : "网络分辨率 %ux%u，输入画面 %ux%u，处理 %u 遍es",
+                        ImGui::Text(info.max_passes == 1 ? "Network %ux%u for a %ux%u frame, %u pass"
+                                                         : "Network %ux%u for a %ux%u frame, %u passes",
                                     info.model_w, info.model_h, info.frame_w, info.frame_h, info.max_passes);
                     if (info.struct_size >= offsetof(MochizukiNrInfo, experimental) + sizeof info.experimental &&
                         info.experimental)
-                        ImGui::TextUnformatted("正在运行 FP8 实验性网络");
+                        ImGui::Text("Running CC_SMALL_FP8_OPTIMIZED, Optimized layers: %s",
+                                    MenuLocale::Text(info.experimental >= 4   ? "Ultra Performance"
+                                                     : info.experimental == 3 ? "Performance"
+                                                                              : "Quality"));
                     if (info.struct_size >= offsetof(MochizukiNrInfo, optimized) + sizeof info.optimized &&
                         info.optimized)
-                        ImGui::Text("正在运行优化后的网络，优化层级：%s",
-                                    MenuLocale::Text(info.optimized == 1   ? "画质"
-                                                     : info.optimized == 2 ? "均衡"
-                                                     : info.optimized == 3 ? "性能"
-                                                                           : "极致性能"));
+                        ImGui::Text("Running the optimized network, Optimized layers: %s",
+                                    MenuLocale::Text(info.optimized == 1   ? "Quality"
+                                                     : info.optimized == 2 ? "Balanced"
+                                                     : info.optimized == 3 ? "Performance"
+                                                                           : "Ultra Performance"));
                     if (info.gpu_ms_median > 0)
-                        ImGui::Text("网络 GPU 耗时：中位数 %.2f ms，P95 %.2f ms", info.gpu_ms_median,
+                        ImGui::Text("Network GPU time %.2f ms median, %.2f ms p95", info.gpu_ms_median,
                                     info.gpu_ms_p95);
                     if (info.build_seconds > 0)
-                        ImGui::Text("上次网络构建耗时：%.1f 秒", info.build_seconds);
+                        ImGui::Text("Last network build %.1f s", info.build_seconds);
                     if (temporalSet && info.frames)
-                        ImGui::Text("最近帧中使用历史记录的比例：%u%%", info.history_consumed_pct);
+                        ImGui::Text("History used on %u%% of recent frames", info.history_consumed_pct);
                     if (info.struct_size >= offsetof(MochizukiNrInfo, preprocess_ev) + sizeof info.preprocess_ev &&
                         std::isfinite(info.preprocess_ev))
-                        ImGui::Text("预处理自动曝光：%+.2f EV", info.preprocess_ev);
+                        ImGui::Text("Preprocess auto exposure %+.2f EV", info.preprocess_ev);
                     // A runtime from before the stage was always on runs the network on its own, which the
                     // settings above no longer reach.
                     if (info.model_w && !(info.struct_size >= offsetof(MochizukiNrInfo, renodx_effective) +
                                                                   sizeof info.renodx_effective &&
                                           info.renodx_effective))
-                        ImGui::TextColored(warning, "当前 MochizukiNrRuntime.dll 在 RenoDX 阶段之外运行神经网络，"
-                                                    "\n因此上方设置不会对其生效。请更新运行时。");
+                        ImGui::TextColored(warning, "This MochizukiNrRuntime.dll runs the network outside the RenoDX"
+                                                    "\nstage, so the settings above do not reach it: update it.");
                     if (info.motion_refused_dxgi)
                         ImGui::TextColored(warning,
-                                           "当前游戏的运动矢量（DXGI 格式 %u）不受支持：将"
-                                           "\n在不使用历史记录的模式下运行。",
+                                           "The game's motion vectors (DXGI format %u) are not supported: running"
+                                           "\nwithout history.",
                                            info.motion_refused_dxgi);
                     if (info.failed)
-                        ImGui::TextColored(ImVec4(1.0f, 0.35f, 0.35f, 1.0f), "运行失败：%s", info.last_error);
+                        ImGui::TextColored(ImVec4(1.0f, 0.35f, 0.35f, 1.0f), "Failed: %s", info.last_error);
                 }
-                ImGui::TextWrapped("此功能仅在超分辨率之前运行。首次启动时会构建神经网络，大约需要"
-                                   "半分钟；之后再次启动通常只需一到两秒。");
+                ImGui::TextWrapped("Runs before Super Resolution only. The first start builds the network in about"
+                                   " half a minute; later starts take a second or two.");
             }
             return;
         }
@@ -1578,9 +1618,9 @@ void RenderMenu(Config* config, float menuResScale)
             const char* ver = DlssNr::AmdBridge::RuntimeName();
             const bool haveVer = ver && *ver;
             HGap(0.12f);
-            ImGui::TextDisabled("%s", haveVer ? ver : "pass1（尚未识别）");
-            HelpMarker(haveVer ? "NR 运行后端: danielblnc (DLSS-NR-on-AMD)."
-                               : "NR 运行后端：尚未识别 pass1。");
+            ImGui::TextDisabled("%s", haveVer ? ver : "pass1?");
+            HelpMarker(haveVer ? "NR runtime: danielblnc (DLSS-NR-on-AMD)."
+                               : "NR runtime: pass1 not identified yet.");
             ResetAllButton("danielblnc", config, ResetDaniel);
         }
 
@@ -1594,7 +1634,7 @@ void RenderMenu(Config* config, float menuResScale)
             // Stored as [DlssNr] AmdEveryFrame, the key's original name, so existing INIs keep working.
             // It switches off the model's temporal history.
             bool noTemporal = config->AmdEveryFrame.value_or_default();
-            if (ImGui::Checkbox("禁用时域稳定", &noTemporal))
+            if (ImGui::Checkbox("Disable temporal stabilization", &noTemporal))
                 config->AmdEveryFrame = noTemporal;
             HelpMarker("Off (default): the model keeps its temporal history, building each frame"
                        "\non the ones before it, which steadies the image. The upscaler accumulates"
@@ -1602,12 +1642,12 @@ void RenderMenu(Config* config, float menuResScale)
                        "\n\nOn: every frame is processed on its own, with no history. Less ghosting,"
                        "\nmore flicker and shimmer. With the INI-only single slot (AmdSlots=1) the"
                        "\nrender thread also waits for the model every frame."
-                       "\n\n修改此选项会重置模型的历史记录。");
+                       "\n\nChanging it restarts the model's history.");
             // NR without upscaling always pins it.
             if (!finalImage)
             {
                 bool fixedSeed = config->AmdFixedSeed.value_or_default();
-                if (ImGui::Checkbox("固定噪声种子", &fixedSeed))
+                if (ImGui::Checkbox("Fixed noise seed", &fixedSeed))
                     config->AmdFixedSeed = fixedSeed;
                 HelpMarker("On (default): danielblnc's runtime uses the same noise every frame. With a new"
                            "\nnoise each frame, the model's temporal history shows it as flicker and"
@@ -1616,18 +1656,18 @@ void RenderMenu(Config* config, float menuResScale)
             float stabilizer = finalImage && !config->AmdStabilizerStrength.has_value()
                                    ? .8f
                                    : config->AmdStabilizerStrength.value_or_default();
-            if (ImGui::SliderFloat("稳定器", &stabilizer, 0.0f, 1.0f, "%.2f"))
+            if (ImGui::SliderFloat("Stabilizer", &stabilizer, 0.0f, 1.0f, "%.2f"))
                 config->AmdStabilizerStrength = stabilizer;
             HelpMarker("Smooths small frame-to-frame changes of the neural effect along motion"
                        "\nvectors when available, after the runtime. Changes larger than the threshold"
-                       "\n会直接通过，游戏原始画面不会受到影响。数值为 0 时关闭；数值过高可能"
-                       "\n使运动画面的细节变得模糊。 NR without upscaling defaults to 0.8 with optical flow.");
+                       "\npass through, and the game's own image is untouched. 0 turns it off; higher values can"
+                       "\nsoften fine detail in motion. NR without upscaling defaults to 0.8 with optical flow.");
             float stabilizerThreshold = finalImage && !config->AmdStabilizerThreshold.has_value()
                                             ? 4.f
                                             : config->AmdStabilizerThreshold.value_or_default();
-            if (ImGui::SliderFloat("稳定器阈值", &stabilizerThreshold, 0.5f, 8.0f, "%.1f / 255"))
+            if (ImGui::SliderFloat("Stabilizer threshold", &stabilizerThreshold, 0.5f, 8.0f, "%.1f / 255"))
                 config->AmdStabilizerThreshold = stabilizerThreshold;
-            HelpMarker("稳定器进行平滑处理的最大帧间效果变化量，单位为 1/255。");
+            HelpMarker("Largest frame-to-frame change of the effect, in 1/255, that the stabilizer smooths.");
 
             // A narrow digit combo rather than a full-width bar. The menu offers 2-5; the ini also
             // accepts 1 (the old single-slot path).
@@ -1637,7 +1677,7 @@ void RenderMenu(Config* config, float menuResScale)
             std::snprintf(slotPreview, sizeof(slotPreview), "%d", shown);
 
             ImGui::AlignTextToFramePadding();
-            ImGui::TextUnformatted("NR 插槽");
+            ImGui::TextUnformatted("NR slots");
             HGap(0.15f);
             // Width fits one digit plus the arrow, with padding — not a full-width
             // bar, and not so tight that the arrow covers the number.
@@ -1683,21 +1723,21 @@ void RenderMenu(Config* config, float menuResScale)
                 !hooksArmed ||
                 DlssNr::AmdBridge::GraphicsRestartNeeded(std::clamp(config->DlssNrPasses.value_or_default(), 1u, 3u));
             const bool restartNeeded = newWait && restartToTryNewWait;
-            if (ImGui::Checkbox(restartNeeded ? "新版等待模式（重启生效）" : "新版等待模式", &newWait))
+            if (ImGui::Checkbox(restartNeeded ? "New wait mode (restart)" : "New wait mode", &newWait))
             {
                 config->AmdGraphicsWait = newWait ? 1 : 0;
                 if (newWait && restartToTryNewWait)
-                    ImGui::OpenPopup("新版等待模式需要重启");
+                    ImGui::OpenPopup("New wait restart");
             }
             HelpMarker("On: New wait mode (1-pixel draw, runtime 0.3.1 or later). Still being tested."
                        "\nOff: Original wait mode (switches immediately)."
                        "\nRestart if prompted: hooks or a pass may not be ready for new wait mode."
                        "\nFrames that cannot use new wait mode still fall back to original wait.");
-            if (ImGui::BeginPopupModal("新版等待模式需要重启", nullptr, ImGuiWindowFlags_AlwaysAutoResize))
+            if (ImGui::BeginPopupModal("New wait restart", nullptr, ImGuiWindowFlags_AlwaysAutoResize))
             {
-                ImGui::TextUnformatted("部分 NR 处理仍在使用原有等待模式。");
-                ImGui::TextUnformatted("请重启游戏以重新尝试初始化新版等待模式。");
-                if (ImGui::Button("确定"))
+                ImGui::TextUnformatted("Some NR processing still uses original wait.");
+                ImGui::TextUnformatted("Restart the game to retry new-wait initialization.");
+                if (ImGui::Button("OK"))
                     ImGui::CloseCurrentPopup();
                 ImGui::EndPopup();
             }
@@ -1711,16 +1751,16 @@ void RenderMenu(Config* config, float menuResScale)
             static bool editingScale = false;
             if (!editingScale)
                 scale = std::clamp(config->AmdNrScale.value_or_default(), .5f, 1.f);
-            ImGui::SliderFloat("模型缩放", &scale, .5f, 1.f);
+            ImGui::SliderFloat("Model scale", &scale, .5f, 1.f);
             editingScale = ImGui::IsItemActive();
             // Commit once on release: every change rebuilds the model.
             if (ImGui::IsItemDeactivatedAfterEdit())
                 config->AmdNrScale = scale;
             FoveationControls(config);
-            NeuralPassLine(config, "模型每帧处理所有遍次所需的 GPU 耗时："
-                                   "\n包括复制输入、等待模型处理完成以及应用处理结果。"
-                                   "\n\nFPS 数值等于 1000 除以这段耗时，表示模型单独运行时"
-                                   "\n理论上每秒能够处理多少帧。");
+            NeuralPassLine(config, "GPU time the model takes on each frame, all passes together:"
+                                   "\ncopying its inputs, waiting for its result and applying it."
+                                   "\n\nThe fps is 1000 divided by that time: how many frames per second the"
+                                   "\nmodel alone could keep up with.");
         }
 
         if (DlssNr::AmdBridge::HasFiles())
@@ -1742,13 +1782,13 @@ void RenderMenu(Config* config, float menuResScale)
             };
             if (!finalImage)
             {
-                NeuralPassLine(config, "游戏渲染队列每帧在模型上花费的 GPU 时间，包括所有处理遍次："
-                                       "\n复制模型输入、等待处理结果以及应用处理结果。"
-                                       "\n\nFPS 数值等于 1000 除以这段耗时，表示模型单独运行时"
-                                       "\n理论上每秒能够处理多少帧。实际游戏帧率会更低，因为"
-                                       "\n每帧的其他渲染工作同样需要时间。");
+                NeuralPassLine(config, "GPU time the game's queue spends on the model each frame, all passes"
+                                       "\ntogether: copying its inputs, waiting for its result and applying it."
+                                       "\n\nThe fps is 1000 divided by that time: how many frames per second the"
+                                       "\nmodel alone could keep up with. The game runs slower than that, because"
+                                       "\nthe rest of the frame takes time too.");
 
-                ImGui::SeparatorText("处理设置");
+                ImGui::SeparatorText("Processing");
                 // Where the model sits, and what its resolution is a percentage OF. This line used to be
                 // fixed text claiming "before Super Resolution" whichever placement was running, while
                 // the switch that chose it sat in a branch this backend never reaches -- so the
@@ -1758,7 +1798,7 @@ void RenderMenu(Config* config, float menuResScale)
                 // consulted on this backend.
                 int placement = config->DlssNrApplyAfterRR.value_or_default() ? 1 : 0;
 
-                if (ImGui::Combo("处理位置", &placement, "超分辨率之前\0最终画面之后\0"))
+                if (ImGui::Combo("Processing point", &placement, "Before Super Resolution\0After the finished frame\0"))
                     config->DlssNrApplyAfterRR = (placement != 0);
 
                 HelpMarker(placement == 0
@@ -1789,7 +1829,7 @@ void RenderMenu(Config* config, float menuResScale)
                     modelScale = scale / 100.f;
 
                 bool dynamic = dynamicScale;
-                if (ImGui::Checkbox("NR 动态分辨率", &dynamic))
+                if (ImGui::Checkbox("Dynamic NR resolution", &dynamic))
                     config->AmdDynamicScale = dynamic;
                 HelpMarker("Lowers the model's resolution while the game runs under the target frame"
                            "\nrate, in steps of 85%, 70%, 55% and 40% of the resolution above."
@@ -1805,25 +1845,26 @@ void RenderMenu(Config* config, float menuResScale)
                 if (dynamic)
                 {
                     int target = config->AmdDynamicTargetFps.value_or_default();
-                    if (ImGui::SliderInt("目标渲染帧率", &target, 30, 240))
+                    if (ImGui::SliderInt("Target FPS (rendered)", &target, 30, 240))
                         config->AmdDynamicTargetFps = target;
                     if (const auto status = DlssNr::AmdBridge::DynamicStatus(); !status.empty())
                         ImGui::TextDisabled("%s", status.c_str());
                 }
-                ImGui::SeparatorText("调度设置");
+                ImGui::SeparatorText("Scheduling");
                 scheduling();
             }
-            ImGui::SeparatorText("效果");
+            ImGui::SeparatorText("Effect");
             // Only a runtime whose layout maps its Scale can take a strength.
             bool hasToneCurve = false;
             {
                 const char* runtime = DlssNr::AmdBridge::RuntimeName();
-                bool hasScale = false, hasQuality = false;
+                bool hasScale = false, hasQuality = false, hasSuperfast = false;
                 for (const auto* layout : AmdPreSr::kAmdLayouts)
                     if (runtime && std::strcmp(layout->name, runtime) == 0)
                     {
                         hasScale = layout->scale != 0;
                         hasQuality = layout->quality != 0;
+                        hasSuperfast = layout->abi >= 3;
                         hasToneCurve = layout->toneCurve != 0;
                     }
                 // One strength for both ways of putting the network back: the runtime's Scale, or with the RenoDX
@@ -1834,13 +1875,13 @@ void RenderMenu(Config* config, float menuResScale)
                 static bool editingStrength = false;
                 if (!editingStrength)
                     strength = config->AmdEffectStrength.value_or_default() * 100.f;
-                ImGui::SliderFloat("效果强度", &strength, 0, 200, "%.0f%%");
+                ImGui::SliderFloat("Effect strength", &strength, 0, 200, "%.0f%%");
                 editingStrength = ImGui::IsItemActive();
                 // Commit once on release: without the composition every change restarts the model's history.
                 if (ImGui::IsItemDeactivatedAfterEdit())
                     config->AmdEffectStrength = strength / 100.f;
                 ImGui::EndDisabled();
-                HelpMarker("神经网络处理结果应用到最终画面的比例。100% 是"
+                HelpMarker("How much of the network's result reaches the frame. 100% is the"
                            "\nruntime's own default; 0% leaves the frame as the game drew it while"
                            "\nthe network still runs. Above 100% the effect is pushed further."
                            "\n\nWith RenoDX composition on, this is the composition's intensity: above"
@@ -1849,58 +1890,66 @@ void RenderMenu(Config* config, float menuResScale)
                            "\nstrength and every change restarts the model's history."
                            "\n\nNeeds the danielblnc runtime 0.3.1 or later without the composition.");
                 ImGui::BeginDisabled(!hasQuality);
-                int quality = std::clamp(config->AmdQuality.value_or_default(), 0, 1);
-                if (ImGui::Combo("DLSS 5 模式", &quality, "快速\0画质\0"))
+                // Superfast is Fast on a runtime before 0.9.0.
+                int quality = config->AmdQuality.value_or_default();
+                quality = !hasSuperfast && quality == 2 ? 0 : std::clamp(quality, 0, hasSuperfast ? 2 : 1);
+                if (ImGui::Combo("DLSS 5 mode", &quality, hasSuperfast ? "Fast\0Quality\0Superfast\0" : "Fast\0Quality\0"))
                     config->AmdQuality = quality;
                 ImGui::EndDisabled();
-                HelpMarker("Fast: cheaper arithmetic where the difference is barely visible, about 13%"
-                           "\nfaster (RX 9000; on other GPUs only the colour conversion changes)."
-                           "\nQuality: NVIDIA's own arithmetic."
-                           "\n\nNeeds the danielblnc runtime 0.4.2 or later.");
+                if (hasSuperfast)
+                    HelpMarker("Fast: cheaper arithmetic where the difference is barely visible.\nQuality: NVIDIA's "
+                               "own arithmetic.\nSuperfast: faster than Fast on RX 7000 and RX 6000, with a slight "
+                               "brightness\nshift in some scenes (fog can look a little lighter). An RX 9000 runs "
+                               "Fast instead.");
+                else
+                    HelpMarker("Fast: cheaper arithmetic where the difference is barely visible, about 13%"
+                               "\nfaster (RX 9000; on other GPUs only the colour conversion changes)."
+                               "\nQuality: NVIDIA's own arithmetic."
+                               "\n\nNeeds the danielblnc runtime 0.4.2 or later.");
             }
             static int passes = 1;
             static bool editingPasses = false;
             if (!editingPasses)
                 passes = int(config->DlssNrPasses.value_or_default());
-            ImGui::SliderInt("AMD 神经渲染遍数", &passes, 1, 3);
+            ImGui::SliderInt("AMD neural passes", &passes, 1, 3);
             editingPasses = ImGui::IsItemActive();
             if (ImGui::IsItemDeactivatedAfterEdit())
                 config->DlssNrPasses = uint32_t(passes);
-            neuralSlider("光照强度", config->AmdNeuralLightingStrength, 0, 1);
-            neuralSlider("AMD 结构强度", config->DlssNrLocalStructure, 0, 2);
-            neuralSlider("AMD 人物结构强度", config->DlssNrSkinStructure, 0, 2);
+            neuralSlider("Lightning Strength", config->AmdNeuralLightingStrength, 0, 1);
+            neuralSlider("AMD structure", config->DlssNrLocalStructure, 0, 2);
+            neuralSlider("AMD character structure", config->DlssNrSkinStructure, 0, 2);
             ImGui::BeginDisabled(finalImage);
             RenoCompositionControls(config, false);
             ImGui::EndDisabled();
-            ImGui::SeparatorText("颜色设置");
+            ImGui::SeparatorText("Colour");
             ImGui::BeginDisabled(!hasToneCurve);
             int style = std::clamp(config->AmdStyle.value_or_default(), 0, 2);
-            if (ImGui::Combo("风格", &style, "标准\0自然\0电影\0"))
+            if (ImGui::Combo("Style", &style, "Standard\0Natural\0Cinematic\0"))
                 config->AmdStyle = style;
             ImGui::EndDisabled();
-            HelpMarker("danielblnc 风格：指定神经网络采用的画面风格，与其独立覆盖层中的设置一致。"
-                       "\n修改此选项会重置模型的历史记录。"
-                       "\n\n需要 danielblnc 0.4.0 或更高版本的运行时。");
+            HelpMarker("danielblnc's Style: the look the network is asked for, as in his own overlay."
+                       "\nChanging it restarts the model's history."
+                       "\n\nNeeds the danielblnc runtime 0.4.0 or later.");
             ImGui::BeginDisabled(!hasToneCurve);
             int curve = std::clamp(config->AmdToneCurve.value_or_default(), 0, 1);
-            if (ImGui::Combo("色调曲线", &curve, "Reinhard（柔和）\0ACES（电影风格）\0"))
+            if (ImGui::Combo("Tone curve", &curve, "Reinhard (soft)\0ACES (filmic)\0"))
                 config->AmdToneCurve = curve;
             ImGui::EndDisabled();
             HelpMarker("The display curve the network sees the frame through. Changing it"
                        "\nrestarts the model's history."
-                       "\n\n需要 danielblnc 0.4.0 或更高版本的运行时。");
+                       "\n\nNeeds the danielblnc runtime 0.4.0 or later.");
             ImGui::BeginDisabled(!hasToneCurve);
             static float lift = 0.f;
             static bool editingLift = false;
             if (!editingLift)
                 lift = config->AmdToneLift.value_or_default();
-            ImGui::SliderFloat("黑位提升", &lift, 0.0f, 0.25f, "%.3f");
+            ImGui::SliderFloat("Black lift", &lift, 0.0f, 0.25f, "%.3f");
             editingLift = ImGui::IsItemActive();
             // Commit once on release: every change restarts the model's history.
             if (ImGui::IsItemDeactivatedAfterEdit())
                 config->AmdToneLift = lift;
             int exposure = config->AmdUseGameExposure.value_or_default() ? 0 : 1;
-            if (ImGui::Combo("曝光", &exposure, "游戏\0自动\0"))
+            if (ImGui::Combo("Exposure", &exposure, "Game\0Auto\0"))
                 config->AmdUseGameExposure = exposure == 0;
             ImGui::EndDisabled();
             HelpMarker("Black lift: the runtime's own lift of the darkest tones on the curve above, 0 by"
@@ -1909,21 +1958,21 @@ void RenderMenu(Config* config, float menuResScale)
                        "\nthe game hands the upscaler, when it does; Auto is the runtime's own estimate,"
                        "\nwhich puts the frame's mean at the middle of the curve."
                        "\n\nBoth are danielblnc's own controls and restart the model's history when"
-                       "\nchanged. 需要 danielblnc 0.4.0 或更高版本的运行时。");
+                       "\nchanged. Needs the danielblnc runtime 0.4.0 or later.");
             // The stored value is 1 Linear, 2 sRGB, 3 Gamma 2.2, and the combo index is one below it.
             // An old INI's 0 (the former Auto) shows as Linear, which is what it runs as.
             const int stored = config->AmdEncoding.value_or_default();
             int encoding = (stored == 0 ? 1 : std::clamp(stored, 1, 3)) - 1;
-            if (ImGui::Combo("编码方式", &encoding, "线性（默认）\0sRGB\0Gamma 2.2\0"))
+            if (ImGui::Combo("Encoding", &encoding, "Linear (default)\0sRGB\0Gamma 2.2\0"))
                 config->AmdEncoding = encoding + 1;
             HelpMarker("Linear hands the frame over unchanged, as danielblnc's own runtime does."
                        "\nsRGB and Gamma 2.2 decode it to linear light before the model and encode"
                        "\nits answer back afterwards, which weakens the model's colour and lighting."
                        "\nSome games may still look better with one of them.");
-            if (ImGui::TreeNode("画面外观与色调映射"))
+            if (ImGui::TreeNode("Appearance and tonemap"))
             {
                 bool lookEnabled = config->AmdLookEnabled.value_or_default();
-                if (ImGui::Checkbox("启用画面外观滤镜", &lookEnabled))
+                if (ImGui::Checkbox("Enable appearance filter", &lookEnabled))
                     config->AmdLookEnabled = lookEnabled;
                 ImGui::BeginDisabled(!lookEnabled);
                 auto slider = [](const char* label, auto& option, float lo, float hi)
@@ -1932,33 +1981,33 @@ void RenderMenu(Config* config, float menuResScale)
                     if (ImGui::SliderFloat(label, &value, lo, hi))
                         option = value;
                 };
-                slider("效果混合", config->AmdLookMix, 0, 1);
-                slider("材质细节", config->AmdLookMaterialDetail, 0, 2);
-                slider("形状清晰度", config->AmdLookShapeDefinition, 0, 2);
-                slider("局部光照", config->AmdLookLocalLighting, 0, 2);
-                slider("皮肤微观细节", config->AmdLookSkinDetail, 0, 2);
-                slider("皮肤高光柔化", config->AmdLookSkinSoftness, 0, 1);
-                slider("塑料感与镜面反射抑制", config->AmdLookSpecularControl, 0, 1);
-                slider("高光过渡", config->AmdLookHighlightRollOff, 0, 1);
-                slider("材质颜色分离", config->AmdLookColourSeparation, 0, 1);
-                slider("接触阴影效果", config->AmdLookShadowDepth, 0, 1);
-                slider("边缘与光晕保护", config->AmdLookAntiHalo, 0, 1);
-                slider("平坦区域与噪点保护", config->AmdLookFlatAreaProtection, 0, 1);
+                slider("Effect mix", config->AmdLookMix, 0, 1);
+                slider("Material detail", config->AmdLookMaterialDetail, 0, 2);
+                slider("Shape definition", config->AmdLookShapeDefinition, 0, 2);
+                slider("Local lighting", config->AmdLookLocalLighting, 0, 2);
+                slider("Skin microstructure", config->AmdLookSkinDetail, 0, 2);
+                slider("Skin highlight softness", config->AmdLookSkinSoftness, 0, 1);
+                slider("Plastic/specular reduction", config->AmdLookSpecularControl, 0, 1);
+                slider("Highlight roll-off", config->AmdLookHighlightRollOff, 0, 1);
+                slider("Material colour separation", config->AmdLookColourSeparation, 0, 1);
+                slider("Contact-shadow impression", config->AmdLookShadowDepth, 0, 1);
+                slider("Edge/halo protection", config->AmdLookAntiHalo, 0, 1);
+                slider("Flat/noisy area protection", config->AmdLookFlatAreaProtection, 0, 1);
                 bool detectSkin = config->AmdLookDetectSkin.value_or_default();
-                if (ImGui::Checkbox("自动皮肤蒙版", &detectSkin))
+                if (ImGui::Checkbox("Automatic skin mask", &detectSkin))
                     config->AmdLookDetectSkin = detectSkin;
                 ImGui::Separator();
-                ImGui::TextUnformatted("色调映射");
-                slider("色调强度", config->AmdLookTone, 0, 1);
-                slider("曝光（EV）", config->AmdLookExposureEV, -3, 3);
-                slider("对比度", config->AmdLookContrast, 0.5, 1.5);
-                slider("饱和度", config->AmdLookSaturation, 0, 2);
-                slider("高光压缩", config->AmdLookHighlightCompression, 0, 1);
+                ImGui::TextUnformatted("Tonemap");
+                slider("Tone strength", config->AmdLookTone, 0, 1);
+                slider("Exposure (EV)", config->AmdLookExposureEV, -3, 3);
+                slider("Contrast", config->AmdLookContrast, 0.5, 1.5);
+                slider("Saturation", config->AmdLookSaturation, 0, 2);
+                slider("Highlight compression", config->AmdLookHighlightCompression, 0, 1);
                 int inspect = static_cast<int>(config->AmdLookInspect.value_or_default());
-                if (ImGui::Combo("查看", &inspect, "最终画面\0皮肤蒙版\0材质残差\0局部光照\0"))
+                if (ImGui::Combo("Inspect", &inspect, "Final image\0Skin mask\0Material residual\0Local lighting\0"))
                     config->AmdLookInspect = static_cast<uint32_t>(inspect);
                 ImGui::EndDisabled();
-                if (ImGui::Button("恢复默认设置"))
+                if (ImGui::Button("Reset to defaults"))
                 {
                     config->AmdLookEnabled = false;
                     config->AmdLookAppearance = 2u;
@@ -1999,11 +2048,11 @@ void RenderMenu(Config* config, float menuResScale)
                 }
                 ImGui::TreePop();
             }
-            if (ImGui::TreeNode("实验性功能"))
+            if (ImGui::TreeNode("Experimental"))
             {
                 ImGui::PushID("RTGI");
                 bool enabled = config->AmdRtgiEnabled.value_or_default();
-                if (ImGui::Checkbox("启用效果", &enabled))
+                if (ImGui::Checkbox("Enable effect", &enabled))
                     config->AmdRtgiEnabled = enabled;
                 auto slider = [](const char* label, auto& option, float lo, float hi)
                 {
@@ -2012,13 +2061,13 @@ void RenderMenu(Config* config, float menuResScale)
                         option = value;
                 };
                 int quality = config->AmdRtgiQuality.value_or_default();
-                if (ImGui::Combo("画质", &quality, "极低\0低\0中\0高\0极高\0"))
+                if (ImGui::Combo("Quality", &quality, "Very low\0Low\0Medium\0High\0Ultra\0"))
                     config->AmdRtgiQuality = uint32_t(quality);
                 int denoiser = config->AmdRtgiDenoiser.value_or_default();
-                if (ImGui::Combo("降噪器", &denoiser, "低\0中\0高\0"))
+                if (ImGui::Combo("Denoiser", &denoiser, "Low\0Medium\0High\0"))
                     config->AmdRtgiDenoiser = uint32_t(denoiser);
-                slider("效果混合", config->AmdRtgiMix, 0, 1);
-                slider("接触阴影", config->AmdRtgiContact, 0, 2);
+                slider("Effect mix", config->AmdRtgiMix, 0, 1);
+                slider("Contact shading", config->AmdRtgiContact, 0, 2);
                 slider("Bounce saturation", config->AmdRtgiSaturation, 0, 2);
                 slider("Sample radius", config->AmdRtgiRadius, .25f, 3);
                 slider("Bounce lighting", config->AmdRtgiLighting, 0, 10);
@@ -2030,9 +2079,9 @@ void RenderMenu(Config* config, float menuResScale)
                 slider("Camera FOV", config->AmdRtgiFov, 20, 140);
                 slider("Depth range", config->AmdRtgiFarPlane, 10, 10000);
                 int inspect = config->AmdRtgiInspect.value_or_default();
-                if (ImGui::Combo("查看", &inspect, "最终画面\0光照\0"))
+                if (ImGui::Combo("Inspect", &inspect, "Final image\0Lighting\0"))
                     config->AmdRtgiInspect = uint32_t(inspect);
-                if (ImGui::Button("恢复默认设置"))
+                if (ImGui::Button("Reset to defaults"))
                 {
                     config->AmdRtgiEnabled = false;
                     config->AmdRtgiQuality = 2u;
@@ -2055,7 +2104,7 @@ void RenderMenu(Config* config, float menuResScale)
                 ImGui::TreePop();
             }
 
-            if (ImGui::TreeNode("信息"))
+            if (ImGui::TreeNode("Info"))
             {
                 if (finalImage)
                 {
@@ -2083,7 +2132,7 @@ void RenderMenu(Config* config, float menuResScale)
                    "\nUndocumented and driven directly, so none of this is officially supported.");
 
         bool beforeSr = config->DlssNrRunBeforeSr.value_or_default();
-        if (ImGui::Checkbox("在超分辨率之前应用", &beforeSr))
+        if (ImGui::Checkbox("Apply before Super Resolution", &beforeSr))
             config->DlssNrRunBeforeSr = beforeSr;
 
         HelpMarker("Runs Neural Rendering on the render-resolution colour input immediately before"
@@ -2099,7 +2148,7 @@ void RenderMenu(Config* config, float menuResScale)
         const bool amdBackend = DlssNr::AmdBridge::HasFiles();
 
         bool afterRR = config->DlssNrApplyAfterRR.value_or_default();
-        if (ImGui::Checkbox("在光线重构之后应用（DX12）", &afterRR))
+        if (ImGui::Checkbox("Apply after Ray Reconstruction (DX12)", &afterRR))
             config->DlssNrApplyAfterRR = afterRR;
         HelpMarker(amdBackend ? "Runs the AMD neural model over the finished frame instead of over the"
                                 "\nupscaler's or Ray Reconstruction's render-resolution input."
@@ -2119,14 +2168,14 @@ void RenderMenu(Config* config, float menuResScale)
         if (!amdBackend)
         {
             int rrPasses = (int) config->DlssNrRRPasses.value_or_default();
-            if (ImGui::SliderInt("光线重构后的 NR 遍数", &rrPasses, 1, (int) MaxPassCount))
+            if (ImGui::SliderInt("NR passes after RR", &rrPasses, 1, (int) MaxPassCount))
                 config->DlssNrRRPasses = (unsigned int) rrPasses;
         }
         // Above 1.0 the model supersamples, which the AMD runtime does not do -- the slider
         // would offer a number the backend then clamps away.
         const float rrScaleMax = amdBackend ? 1.0f : 2.0f;
         float rrScale = std::min(config->DlssNrRRWorkingScale.value_or_default(), rrScaleMax);
-        if (ImGui::SliderFloat("光线重构后的 NR 模型缩放", &rrScale, 0.25f, rrScaleMax, "%.2fx"))
+        if (ImGui::SliderFloat("NR model scale after RR", &rrScale, 0.25f, rrScaleMax, "%.2fx"))
             config->DlssNrRRWorkingScale = rrScale;
         HelpMarker(amdBackend ? "Relative to the finished frame: 1.00x runs the model over every pixel of"
                                 "\nit, 0.50x at 4K runs it at 1920x1080 and enlarges the answer back."
@@ -2142,7 +2191,7 @@ void RenderMenu(Config* config, float menuResScale)
         ImGui::TextDisabled("Can be toggled with a key -- bind it under Keybinds, \"Neural Rendering\".");
 
         bool applyModel = config->DlssNrApplyModel.value_or_default();
-        if (ImGui::Checkbox("应用模型效果", &applyModel))
+        if (ImGui::Checkbox("Apply the model", &applyModel))
             config->DlssNrApplyModel = applyModel;
 
         HelpMarker("Whether the model's edit is applied. Off shows the clean upscaler frame while the"
@@ -2195,7 +2244,7 @@ void RenderMenu(Config* config, float menuResScale)
                                     "the game starts on the w/Dx12 one.");
             }
             else if (enabled)
-                ImGui::TextUnformatted("等待超分辨率模块运行。");
+                ImGui::TextUnformatted("Waiting for the upscaler to run.");
         }
         else
         {
@@ -2206,7 +2255,7 @@ void RenderMenu(Config* config, float menuResScale)
             // of them is running.
             const auto ms = vulkan ? DlssNr::LastGpuTimeVk() : DlssNr::LastGpuTime();
 
-            // With "应用模型效果" off the pass STILL RUNS (so Hold-frame A/B can toggle its edit on
+            // With "Apply the model" off the pass STILL RUNS (so Hold-frame A/B can toggle its edit on
             // a frozen frame) -- it only outputs the clean frame. So the cost is real, and saying so
             // stops the reading looking like a bug. Enable NR off is what zeroes it.
             const char* runSuffix =
@@ -2234,7 +2283,7 @@ void RenderMenu(Config* config, float menuResScale)
         ImGui::Spacing();
         ImGui::PushItemWidth(220.0f * menuResScale);
 
-        ImGui::SeparatorText("性能开销");
+        ImGui::SeparatorText("Cost");
 
         {
             // Coloured by what it costs, because the number alone does not say. The model is 98% of
@@ -2269,7 +2318,7 @@ void RenderMenu(Config* config, float menuResScale)
             const bool unlocked = !amdPasses && config->DlssNrUnlockPasses.value_or_default();
             const int passLimit = amdPasses ? 3 : (int) (unlocked ? DlssNr::kMaxPasses : DlssNr::kDefaultMaxPasses);
 
-            if (ImGui::SliderInt("遍数", &passes, 1, passLimit, passes == 1 ? "%d (native)" : "%dx model cost"))
+            if (ImGui::SliderInt("Passes", &passes, 1, passLimit, passes == 1 ? "%d (native)" : "%dx model cost"))
                 pendingPasses = passes;
 
             ImGui::PopStyleColor(2);
@@ -2288,7 +2337,7 @@ void RenderMenu(Config* config, float menuResScale)
             // running the model, so the whole group goes rather than sitting there lying.
             if (!amdPasses)
             {
-                if (bool lift = unlocked; ImGui::Checkbox("解除遍数限制", &lift))
+                if (bool lift = unlocked; ImGui::Checkbox("Lift the pass limit", &lift))
                 {
                     config->DlssNrUnlockPasses = lift;
 
@@ -2337,7 +2386,7 @@ void RenderMenu(Config* config, float menuResScale)
             // The AMD backend reads the global structure/skin values, never the per-pass table.
             if (!amdPasses && liveCount > 1)
             {
-                if (ImGui::TreeNode("逐遍设置"))
+                if (ImGui::TreeNode("Per pass"))
                 {
                     auto overrides = DlssNr::ParsePassOverridesForMenu(config->DlssNrPassOverrides.value_or_default());
 
@@ -2352,9 +2401,9 @@ void RenderMenu(Config* config, float menuResScale)
 
                         auto& own = overrides[pass];
 
-                        edited |= PassOverrideSlider("强度", &own.Intensity,
+                        edited |= PassOverrideSlider("Intensity", &own.Intensity,
                                                      config->DlssNrIntensity.value_or_default(), 0.0f, 4.0f, pass);
-                        edited |= PassOverrideSlider("细节强度", &own.LocalStructure,
+                        edited |= PassOverrideSlider("Detail strength", &own.LocalStructure,
                                                      config->DlssNrLocalStructure.value_or_default(), 0.0f, 4.0f, pass);
                         edited |= PassOverrideSlider("Local tone", &own.LocalTone,
                                                      config->DlssNrLocalTone.value_or_default(), 0.0f, 4.0f, pass);
@@ -2410,7 +2459,7 @@ void RenderMenu(Config* config, float menuResScale)
         int scalePercent =
             pendingScale >= 0 ? pendingScale : (int) lroundf(config->DlssNrWorkingScale.value_or_default() * 100.0f);
 
-        if (ImGui::SliderInt("模型分辨率", &scalePercent, 25, 200, "%d%%"))
+        if (ImGui::SliderInt("Model resolution", &scalePercent, 25, 200, "%d%%"))
             pendingScale = scalePercent;
 
         if (ImGui::IsItemDeactivatedAfterEdit() && pendingScale >= 0)
@@ -2432,7 +2481,7 @@ void RenderMenu(Config* config, float menuResScale)
             if (ds < 0 || ds >= IM_ARRAYSIZE(dsNames))
                 ds = (int) Scaler::Lanczos3;
 
-            if (ImGui::Combo("缩小采样器（NR）", &ds, dsNames, IM_ARRAYSIZE(dsNames)))
+            if (ImGui::Combo("Downscaler (NR)", &ds, dsNames, IM_ARRAYSIZE(dsNames)))
                 config->DlssNrScalingDownscaler = (Scaler) ds;
 
             HelpMarker("The filter that averages the model's above-native answer back to display size --"
@@ -2455,7 +2504,7 @@ void RenderMenu(Config* config, float menuResScale)
         {
             bool dual = config->DlssNrDualFeature.value_or_default();
 
-            if (ImGui::Checkbox("在超分流程内部运行", &dual))
+            if (ImGui::Checkbox("Run inside the upscaler", &dual))
                 config->DlssNrDualFeature = dual;
 
             ImGui::SameLine();
@@ -2496,7 +2545,7 @@ void RenderMenu(Config* config, float menuResScale)
                     }
                 }
 
-                if (ImGui::Combo("放大方式", &index, enlargerNames, IM_ARRAYSIZE(enlargerNames)))
+                if (ImGui::Combo("Enlarged by", &index, enlargerNames, IM_ARRAYSIZE(enlargerNames)))
                 {
                     if (enlargerValues[index].has_value())
                         config->DlssNrDualEnlarger = enlargerValues[index].value();
@@ -2519,7 +2568,7 @@ void RenderMenu(Config* config, float menuResScale)
             if (dual)
                 ImGui::BeginDisabled();
 
-            if (ImGui::Checkbox("在超分之前运行", &preUpscale))
+            if (ImGui::Checkbox("Run before the upscaler", &preUpscale))
                 config->DlssNrPreUpscale = preUpscale;
 
             if (dual)
@@ -2550,17 +2599,17 @@ void RenderMenu(Config* config, float menuResScale)
             if (!reduced)
                 ImGui::BeginDisabled();
 
-            static const char* enlargeNames[] = { "经典模式", "Matched residual" };
+            static const char* enlargeNames[] = { "Classic", "Matched residual" };
             int enlarge = config->DlssNrTransfer.value_or_default() == 1 ? 1 : 0;
 
-            if (ImGui::Combo("放大算法", &enlarge, enlargeNames, IM_ARRAYSIZE(enlargeNames)))
+            if (ImGui::Combo("Enlargement", &enlarge, enlargeNames, IM_ARRAYSIZE(enlargeNames)))
                 config->DlssNrTransfer = (uint32_t) enlarge;
 
             if (!reduced)
                 ImGui::EndDisabled();
 
             HelpMarker("How the model's work is brought back up when it ran below the frame's size."
-                       "\n\n经典模式 composes the model's small picture directly against the full-size"
+                       "\n\nClassic composes the model's small picture directly against the full-size"
                        "\nframe. Those two disagree by the shrink's blur as well as by the model's edit,"
                        "\nand the composition cannot tell them apart -- it reads the blur as brightness"
                        "\nthe frame has and the model never saw. The lower the model resolution the"
@@ -2573,10 +2622,10 @@ void RenderMenu(Config* config, float menuResScale)
                        "\n\nFrom hhkbble's multi-pass work on this fork.");
         }
 
-        ImGui::SeparatorText("效果应用程度");
+        ImGui::SeparatorText("How much of it lands");
 
         float transfer = config->DlssNrTransferStrength.value_or_default();
-        if (ImGui::SliderFloat("细节强度", &transfer, 0.0f, 2.0f, "%.2f"))
+        if (ImGui::SliderFloat("Detail strength", &transfer, 0.0f, 2.0f, "%.2f"))
             config->DlssNrTransferStrength = transfer;
 
         ImGui::SameLine();
@@ -2595,7 +2644,7 @@ void RenderMenu(Config* config, float menuResScale)
                    "\nand it decides what to do with it.");
 
         float colour = config->DlssNrColourStrength.value_or_default();
-        if (ImGui::SliderFloat("颜色强度", &colour, 0.0f, 4.0f, "%.2f"))
+        if (ImGui::SliderFloat("Colour strength", &colour, 0.0f, 4.0f, "%.2f"))
             config->DlssNrColourStrength = colour;
 
         ImGui::SameLine();
@@ -2621,7 +2670,7 @@ void RenderMenu(Config* config, float menuResScale)
         int reversible = (int) config->DlssNrReversibleMode.value_or_default();
         if (reversible < 0 || reversible > 4)
             reversible = 0;
-        if (ImGui::Combo("可逆代理（实验性）", &reversible, reversibleNames,
+        if (ImGui::Combo("Reversible proxy (experimental)", &reversible, reversibleNames,
                          IM_ARRAYSIZE(reversibleNames)))
             config->DlssNrReversibleMode = (uint32_t) reversible;
 
@@ -2645,17 +2694,17 @@ void RenderMenu(Config* config, float menuResScale)
                    "\nstable. If you love the Replace look but the flicker bothers you, use this."
                    "\n\nOff is byte-identical to before.");
 
-        ImGui::SeparatorText("模型遍数");
+        ImGui::SeparatorText("Model passes");
         ImGui::TextWrapped("Each pass has its own style and model strengths. Changes apply when you release a slider.");
-        static const char* styles[] = { "标准", "自然", "电影" };
-        static const char* inheritedStyles[] = { "自动（继承第一遍）", "标准", "自然", "电影" };
+        static const char* styles[] = { "Standard", "Natural", "Cinematic" };
+        static const char* inheritedStyles[] = { "Auto (inherit pass 1)", "Standard", "Natural", "Cinematic" };
 
-        if (ImGui::TreeNodeEx("第一遍", ImGuiTreeNodeFlags_DefaultOpen))
+        if (ImGui::TreeNodeEx("Pass 1", ImGuiTreeNodeFlags_DefaultOpen))
         {
             int style = (int) std::min(config->DlssNrStyle.value_or_default(), 2u);
-            if (ImGui::Combo("风格", &style, styles, IM_ARRAYSIZE(styles)))
+            if (ImGui::Combo("Style", &style, styles, IM_ARRAYSIZE(styles)))
                 config->DlssNrStyle = (uint32_t) style;
-            DeferredSlider("强度", &config->DlssNrIntensity, 0.0f, 2.0f, 1.0f);
+            DeferredSlider("Intensity", &config->DlssNrIntensity, 0.0f, 2.0f, 1.0f);
             DeferredSlider("Local structure", &config->DlssNrLocalStructure, 0.0f, 2.0f, 1.0f);
             DeferredSlider("Local tone", &config->DlssNrLocalTone, 0.0f, 2.0f, 1.0f);
             DeferredSlider("Skin structure", &config->DlssNrSkinStructure, -1.0f, 2.0f, -1.0f);
@@ -2663,7 +2712,7 @@ void RenderMenu(Config* config, float menuResScale)
                 "-1 follows local structure; 0 reduces skin structure independently."
                 "\nThis is not a skin-colour/tone off switch. Use the final skin/scene controls below for that.");
             bool mask = config->DlssNrAutoMask.value_or_default();
-            if (ImGui::Checkbox("自动皮肤蒙版", &mask))
+            if (ImGui::Checkbox("Auto skin mask", &mask))
                 config->DlssNrAutoMask = mask;
             HelpMarker("NVIDIA's internal automatic mask, not the colour-based preview below."
                        "\nWith Skin structure=-1 it follows general structure, so the difference may be subtle."
@@ -2671,12 +2720,12 @@ void RenderMenu(Config* config, float menuResScale)
             ImGui::TreePop();
         }
 
-        if (ImGui::TreeNodeEx("第二遍", ImGuiTreeNodeFlags_DefaultOpen))
+        if (ImGui::TreeNodeEx("Pass 2", ImGuiTreeNodeFlags_DefaultOpen))
         {
             ImGui::TextWrapped("Unset controls inherit pass 1, except local tone which defaults to 0. Reset restores "
                                "this behavior. Only active passes run.");
-            InheritedProfileCombo("风格", &config->DlssNrPass2Style, inheritedStyles, IM_ARRAYSIZE(inheritedStyles));
-            DeferredSlider("强度", &config->DlssNrPass2Intensity, 0.0f, 2.0f,
+            InheritedProfileCombo("Style", &config->DlssNrPass2Style, inheritedStyles, IM_ARRAYSIZE(inheritedStyles));
+            DeferredSlider("Intensity", &config->DlssNrPass2Intensity, 0.0f, 2.0f,
                            config->DlssNrIntensity.value_or_default(), "%.2f", true);
             DeferredSlider("Local structure", &config->DlssNrPass2LocalStructure, 0.0f, 2.0f,
                            config->DlssNrLocalStructure.value_or_default(), "%.2f", true);
@@ -2685,7 +2734,7 @@ void RenderMenu(Config* config, float menuResScale)
                            config->DlssNrSkinStructure.value_or_default(), "%.2f", true);
             bool mask = config->DlssNrPass2AutoMask.has_value() ? config->DlssNrPass2AutoMask.value()
                                                                 : config->DlssNrAutoMask.value_or_default();
-            if (ImGui::Checkbox("自动皮肤蒙版", &mask))
+            if (ImGui::Checkbox("Auto skin mask", &mask))
                 config->DlssNrPass2AutoMask = mask;
             ImGui::SameLine();
             if (ImGui::SmallButton("Reset##mask"))
@@ -2693,12 +2742,12 @@ void RenderMenu(Config* config, float menuResScale)
             ImGui::TreePop();
         }
 
-        if (ImGui::TreeNodeEx("第三遍", ImGuiTreeNodeFlags_DefaultOpen))
+        if (ImGui::TreeNodeEx("Pass 3", ImGuiTreeNodeFlags_DefaultOpen))
         {
             ImGui::TextWrapped("Unset controls inherit pass 1, except local tone which defaults to 0. Reset restores "
                                "this behavior. Only active passes run.");
-            InheritedProfileCombo("风格", &config->DlssNrPass3Style, inheritedStyles, IM_ARRAYSIZE(inheritedStyles));
-            DeferredSlider("强度", &config->DlssNrPass3Intensity, 0.0f, 2.0f,
+            InheritedProfileCombo("Style", &config->DlssNrPass3Style, inheritedStyles, IM_ARRAYSIZE(inheritedStyles));
+            DeferredSlider("Intensity", &config->DlssNrPass3Intensity, 0.0f, 2.0f,
                            config->DlssNrIntensity.value_or_default(), "%.2f", true);
             DeferredSlider("Local structure", &config->DlssNrPass3LocalStructure, 0.0f, 2.0f,
                            config->DlssNrLocalStructure.value_or_default(), "%.2f", true);
@@ -2707,7 +2756,7 @@ void RenderMenu(Config* config, float menuResScale)
                            config->DlssNrSkinStructure.value_or_default(), "%.2f", true);
             bool mask = config->DlssNrPass3AutoMask.has_value() ? config->DlssNrPass3AutoMask.value()
                                                                 : config->DlssNrAutoMask.value_or_default();
-            if (ImGui::Checkbox("自动皮肤蒙版", &mask))
+            if (ImGui::Checkbox("Auto skin mask", &mask))
                 config->DlssNrPass3AutoMask = mask;
             ImGui::SameLine();
             if (ImGui::SmallButton("Reset##mask"))
@@ -2715,38 +2764,38 @@ void RenderMenu(Config* config, float menuResScale)
             ImGui::TreePop();
         }
 
-        if (ImGui::TreeNode("高级预设提示（效果尚未验证）"))
+        if (ImGui::TreeNode("Advanced preset hints (effect unverified)"))
         {
             ImGui::TextWrapped("These hints are passed to NVIDIA at creation, but their visual effect is unverified. "
                                "Use Style for model profile selection. Existing INI hints are preserved.");
-            static const char* presets[] = { "默认", "预设 1", "预设 2", "预设 3" };
-            static const char* inheritedPresets[] = { "自动（继承第一遍）", "默认", "预设 1", "预设 2",
-                                                      "预设 3" };
+            static const char* presets[] = { "Default", "Preset 1", "Preset 2", "Preset 3" };
+            static const char* inheritedPresets[] = { "Auto (inherit pass 1)", "Default", "Preset 1", "Preset 2",
+                                                      "Preset 3" };
             int preset = (int) std::min(config->DlssNrPreset.value_or_default(), 3u);
-            if (ImGui::Combo("第一遍预设提示", &preset, presets, IM_ARRAYSIZE(presets)))
+            if (ImGui::Combo("Pass 1 preset hint", &preset, presets, IM_ARRAYSIZE(presets)))
                 config->DlssNrPreset = (uint32_t) preset;
-            InheritedProfileCombo("第二遍预设提示", &config->DlssNrPass2Preset, inheritedPresets,
+            InheritedProfileCombo("Pass 2 preset hint", &config->DlssNrPass2Preset, inheritedPresets,
                                   IM_ARRAYSIZE(inheritedPresets));
-            InheritedProfileCombo("第三遍预设提示", &config->DlssNrPass3Preset, inheritedPresets,
+            InheritedProfileCombo("Pass 3 preset hint", &config->DlssNrPass3Preset, inheritedPresets,
                                   IM_ARRAYSIZE(inheritedPresets));
             ImGui::TreePop();
         }
         ImGui::TextWrapped("Per-pass overrides apply to the DX12 multipass path, including NR after RR. Native Vulkan "
                            "and the driver-proxy backend remain single-pass.");
 
-        ImGui::SeparatorText("颜色设置");
+        ImGui::SeparatorText("Colour");
 
-        if (ImGui::TreeNode("皮肤与环境（最终处理）"))
+        if (ImGui::TreeNode("Skin and environment (final edit)"))
         {
             ImGui::TextWrapped("Optional colour-based selection, NOT NVIDIA's automatic skin mask. Warm scenery can be "
                                "selected and coloured lighting can hide skin. Check the preview. These controls affect "
                                "the combined result of all passes.");
             bool filter = config->DlssNrSkinProtection.value_or_default();
-            if (ImGui::Checkbox("分离皮肤与环境控制", &filter))
+            if (ImGui::Checkbox("Separate skin / environment controls", &filter))
                 config->DlssNrSkinProtection = filter;
             ImGui::BeginDisabled(!filter);
             bool tone = config->DlssNrSkinToneEnabled.value_or_default();
-            if (ImGui::Checkbox("允许皮肤色调与颜色变化", &tone))
+            if (ImGui::Checkbox("Allow skin tone / colour changes", &tone))
                 config->DlssNrSkinToneEnabled = tone;
             HelpMarker("Off preserves colour in selected pixels; lighting/detail can still change."
                        "\nAlso set Skin detail / lighting to 0 to suppress both.");
@@ -2763,7 +2812,7 @@ void RenderMenu(Config* config, float menuResScale)
             slider("Environment detail / lighting", config->DlssNrEnvironmentDetail);
             slider("Environment colour", config->DlssNrEnvironmentColour);
             bool preview = config->DlssNrShowSkinMask.value_or_default();
-            if (ImGui::Checkbox("预览基于颜色的蒙版", &preview))
+            if (ImGui::Checkbox("Preview colour-based mask", &preview))
                 config->DlssNrShowSkinMask = preview;
             ImGui::EndDisabled();
             ImGui::TreePop();
@@ -2800,7 +2849,7 @@ void RenderMenu(Config* config, float menuResScale)
                 const float anchorNow = DlssNr::ExposureScan::BestValue();
                 const bool haveAnchor = !DlssNr::ExposureScan::Anchors().empty();
 
-                static const char* sourceNames[] = { "仅使用纸白值", "游戏自身曝光值",
+                static const char* sourceNames[] = { "Paper white only", "The game's own exposure",
                                                      "A buffer the scan found" };
 
                 int source = (int) config->DlssNrWhitePointSource.value_or_default();
@@ -2808,7 +2857,7 @@ void RenderMenu(Config* config, float menuResScale)
                 if (source < 0 || source > 2)
                     source = 0;
 
-                if (ImGui::Combo("白点来源", &source, sourceNames, IM_ARRAYSIZE(sourceNames)))
+                if (ImGui::Combo("White point from", &source, sourceNames, IM_ARRAYSIZE(sourceNames)))
                 {
                     config->DlssNrWhitePointSource = (uint32_t) source;
 
@@ -2970,7 +3019,7 @@ void RenderMenu(Config* config, float menuResScale)
                         snprintf(lbl, sizeof(lbl), MenuLocale::Text("Paper white (editing point %d)"),
                                  selectedAnchor + 1);
                     else
-                        snprintf(lbl, sizeof(lbl), "纸白值");
+                        snprintf(lbl, sizeof(lbl), "Paper white");
 
                     if (ImGui::SliderFloat(lbl, &pw, 0.25f, 2000.0f, "%.2fx", ImGuiSliderFlags_Logarithmic))
                     {
@@ -2998,7 +3047,7 @@ void RenderMenu(Config* config, float menuResScale)
                 {
                     float trim = config->DlssNrScanTrim.value_or_default();
 
-                    if (ImGui::SliderFloat("校准倍率（扫描值）", &trim, 0.25f, 4.0f, "%.2fx",
+                    if (ImGui::SliderFloat("Trim (x the scan)", &trim, 0.25f, 4.0f, "%.2fx",
                                            ImGuiSliderFlags_Logarithmic))
                         config->DlssNrScanTrim = std::clamp(trim, 0.25f, 4.0f);
 
@@ -3020,7 +3069,7 @@ void RenderMenu(Config* config, float menuResScale)
                 float trim = ofScan ? config->DlssNrScanTrim.value_or_default()
                                     : config->DlssNrWhitePointTrim.value_or_default();
 
-                if (ImGui::SliderFloat(ofScan ? "校准倍率（扫描值）" : "校准倍率（游戏曝光）", &trim, 0.25f,
+                if (ImGui::SliderFloat(ofScan ? "Trim (x the scan)" : "Trim (x the game's exposure)", &trim, 0.25f,
                                        4.0f, "%.2fx", ImGuiSliderFlags_Logarithmic))
                 {
                     if (ofScan)
@@ -3060,7 +3109,7 @@ void RenderMenu(Config* config, float menuResScale)
                 // of anything that can be bounded here. One tester was still improving at 100.
                 float wpScale = config->DlssNrWhitePointScale.value_or_default();
 
-                if (ImGui::SliderFloat("纸白值", &wpScale, 0.25f, 2000.0f, "%.2fx", ImGuiSliderFlags_Logarithmic))
+                if (ImGui::SliderFloat("Paper white", &wpScale, 0.25f, 2000.0f, "%.2fx", ImGuiSliderFlags_Logarithmic))
                     config->DlssNrWhitePointScale = wpScale;
 
                 HelpMarker("What the frame is divided by before the model sees it. There is no other white"
@@ -3088,7 +3137,7 @@ void RenderMenu(Config* config, float menuResScale)
             // Highlight guard, directly under the white point / trim -- it bounds the model's edit and
             // belongs with the exposure controls it works alongside.
             float maxRatio = config->DlssNrMaxRatio.value_or_default();
-            if (ImGui::SliderFloat("高光保护", &maxRatio, 1.0f, (float) DlssNr::kMaxPasses, "%.1fx"))
+            if (ImGui::SliderFloat("Highlight guard", &maxRatio, 1.0f, (float) DlssNr::kMaxPasses, "%.1fx"))
                 config->DlssNrMaxRatio = maxRatio;
 
             ImGui::SameLine();
@@ -3104,7 +3153,7 @@ void RenderMenu(Config* config, float menuResScale)
 
             // Directly under the white point, because that is the number it moves and the number the
             // anchor captures. It used to sit under Inspect, a whole section away from the slider it
-            // reads, which left "在此设为锚点" looking like a control for something else entirely.
+            // reads, which left "Anchor here" looking like a control for something else entirely.
             {
                 // No checkbox here any more.
                 //
@@ -3131,7 +3180,7 @@ void RenderMenu(Config* config, float menuResScale)
                 bool meter = config->DlssNrScanMeter.value_or_default();
 
                 if (config->DlssNrWhitePointSource.value_or_default() == 2 &&
-                    ImGui::Checkbox("在屏幕上显示亮度计", &meter))
+                    ImGui::Checkbox("Show the light meter on screen", &meter))
                     config->DlssNrScanMeter = meter;
 
                 HelpMarker("A lamp in the corner: red for dark, green for full light, and the"
@@ -3165,7 +3214,7 @@ void RenderMenu(Config* config, float menuResScale)
                     // chosen source and it currently has a value to capture.
                     ImGui::BeginDisabled(live <= 0.0f || !isSource);
 
-                    if (ImGui::Button("在此设为锚点"))
+                    if (ImGui::Button("Anchor here"))
                     {
                         // What to capture. Before the first point, the paper white above (an absolute value
                         // with the wide range a fresh game needs). After that, the EFFECTIVE white point the
@@ -3266,7 +3315,7 @@ void RenderMenu(Config* config, float menuResScale)
                     if (anchors.size() == 1)
                     {
                         bool inverted = config->DlssNrScanInverted.value_or_default();
-                        if (ImGui::Checkbox("数值方向反转", &inverted))
+                        if (ImGui::Checkbox("The number runs the other way", &inverted))
                             config->DlssNrScanInverted = inverted;
 
                         HelpMarker("Flip this if the picture gets worse in the direction it should be"
@@ -3281,7 +3330,7 @@ void RenderMenu(Config* config, float menuResScale)
                     // Everything below is read-out rather than control: what the scan is looking at and
                     // how to tell whether it found the right thing. Folded away because the two decisions
                     // that matter -- anchor, and which way the number runs -- are above it.
-                    if (ImGui::TreeNode("高级设置"))
+                    if (ImGui::TreeNode("Advanced"))
                     {
 
                         const auto found = DlssNr::ExposureScan::Report();
@@ -3320,13 +3369,13 @@ void RenderMenu(Config* config, float menuResScale)
             }
         }
 
-        ImGui::SeparatorText("对比模式");
+        ImGui::SeparatorText("Compare");
 
         // Freeze the frame the model works on, so a setting change re-renders it in place -- the only
         // clean way to A/B our own settings (a moving scene confounds every other comparison). See
         // design/frame-hold.md.
         bool held = config->DlssNrHoldFrame.value_or_default();
-        if (ImGui::Checkbox("冻结画面", &held))
+        if (ImGui::Checkbox("Hold frame", &held))
             config->DlssNrHoldFrame = held;
 
         HelpMarker("Freezes the frame the model works on. While held, change paper white, the"
@@ -3339,9 +3388,9 @@ void RenderMenu(Config* config, float menuResScale)
                    "\ndrift and confound the comparison."
                    "\n\nHide the menu and it stays held. Untoggle to resume.");
 
-        static const char* compareNames[] = { "关闭", "左右对比", "滑动对比" };
+        static const char* compareNames[] = { "Off", "Side by side", "Wipe" };
         int compare = (int) config->DlssNrCompare.value_or_default();
-        if (ImGui::Combo("对比模式", &compare, compareNames, IM_ARRAYSIZE(compareNames)))
+        if (ImGui::Combo("Compare", &compare, compareNames, IM_ARRAYSIZE(compareNames)))
             config->DlssNrCompare = (uint32_t) compare;
 
         HelpMarker("Shows the pass against itself, so the two can be seen at once rather than"
@@ -3357,11 +3406,11 @@ void RenderMenu(Config* config, float menuResScale)
         if (compare != 0)
         {
             bool swap = config->DlssNrCompareSwap.value_or_default();
-            if (ImGui::Checkbox("交换左右", &swap))
+            if (ImGui::Checkbox("Swap sides", &swap))
                 config->DlssNrCompareSwap = swap;
 
             bool tags = config->DlssNrCompareTags.value_or_default();
-            if (ImGui::Checkbox("显示左右标签", &tags))
+            if (ImGui::Checkbox("Label the sides", &tags))
                 config->DlssNrCompareTags = tags;
 
             HelpMarker("Writes which side is which onto the frame itself, so a screenshot still"
@@ -3373,7 +3422,7 @@ void RenderMenu(Config* config, float menuResScale)
             if (tags)
             {
                 float tagScale = config->DlssNrTagScale.value_or_default();
-                if (ImGui::SliderFloat("标签大小", &tagScale, 0.5f, 5.0f, "%.1fx"))
+                if (ImGui::SliderFloat("Label size", &tagScale, 0.5f, 5.0f, "%.1fx"))
                     config->DlssNrTagScale = std::clamp(tagScale, 0.5f, 5.0f);
             }
 
@@ -3387,7 +3436,7 @@ void RenderMenu(Config* config, float menuResScale)
         if (compare == 1)
         {
             float zoom = config->DlssNrCompareZoom.value_or_default();
-            if (ImGui::SliderFloat("缩放", &zoom, 1.0f, 2.0f, "%.2f"))
+            if (ImGui::SliderFloat("Zoom", &zoom, 1.0f, 2.0f, "%.2f"))
                 config->DlssNrCompareZoom = std::clamp(zoom, 1.0f, 2.0f);
 
             HelpMarker("How much of the frame each half shows."
@@ -3401,17 +3450,17 @@ void RenderMenu(Config* config, float menuResScale)
         if (compare == 2)
         {
             float split = config->DlssNrCompareSplit.value_or_default();
-            if (ImGui::SliderFloat("分割位置", &split, 0.0f, 1.0f, "%.2f"))
+            if (ImGui::SliderFloat("Split", &split, 0.0f, 1.0f, "%.2f"))
                 config->DlssNrCompareSplit = std::clamp(split, 0.0f, 1.0f);
 
             HelpMarker("Where the wipe cuts. Left of it is the frame as the upscaler produced it,"
                        "\nright of it is the frame the model edited.");
         }
 
-        static const char* debugNames[] = { "关闭", "代理画面（模型输入）", "模型原始输出",
+        static const char* debugNames[] = { "Off", "Proxy (what the model sees)", "Model output (raw)",
                                             "Difference (amplified)" };
         int debugView = (int) config->DlssNrDebugView.value_or_default();
-        if (ImGui::Combo("调试视图", &debugView, debugNames, IM_ARRAYSIZE(debugNames)))
+        if (ImGui::Combo("Debug view", &debugView, debugNames, IM_ARRAYSIZE(debugNames)))
             config->DlssNrDebugView = (uint32_t) debugView;
 
         HelpMarker("Proxy is the picture handed to the model -- if that looks wrong, the white point"

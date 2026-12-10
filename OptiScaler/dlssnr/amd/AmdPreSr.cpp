@@ -242,6 +242,66 @@ ResourceV2 DescribeV2(HMODULE runtime, const AmdLayout* L, ID3D12Resource* resou
     return { resource, 1, format, static_cast<UINT>(d.Format), static_cast<UINT>(state), static_cast<UINT>(d.Width),
              d.Height, 0 };
 }
+// abi 3 (0.9.0): the bundle the runtime's upscaler interceptors build (FFX's at 0xfa10), size 0x648 version 1, of which
+// the NR stage reads the fields below. source 2 is an ffxDispatch, backend 1 D3D12; context is the game's upscaler
+// context id, which the stage follows (a new one restarts its history), so the host keeps one.
+struct BundleV3
+{
+    UINT size = 0x648, version = 1;
+    UINT64 frame = 0;
+    UINT64 fields = 0;
+    UINT64 stagesFired = 0;
+    UINT sourceSize = 0x58, sourceVersion = 1;
+    UINT source = 2, backend = 1;
+    unsigned char sourceRest[0x40] {};
+    UINT context = 1, pad74 = 0;
+    ID3D12GraphicsCommandList* list = nullptr;
+    UINT listApi = 1, listTag = 3;
+    unsigned char pad88[0x10] {};
+    ResourceV2 colour {}, depth {}, motion {}, exposure {}, output {}, reactive {}, transparency {};
+    float mvScale[2] { 1, 1 };
+    float jitter[2] {};
+    UINT render[2] {};
+    UINT upscale[2] {};
+    float preExposure = 1;
+    UINT reset = 0;
+    unsigned char rest[0x648 - 0x1d8] {};
+};
+static_assert(sizeof(BundleV3) == 0x648 && offsetof(BundleV3, context) == 0x70 && offsetof(BundleV3, list) == 0x78);
+static_assert(offsetof(BundleV3, colour) == 0x98 && offsetof(BundleV3, depth) == 0xc0 && offsetof(BundleV3, motion) == 0xe8);
+static_assert(offsetof(BundleV3, exposure) == 0x110 && offsetof(BundleV3, mvScale) == 0x1b0);
+static_assert(offsetof(BundleV3, render) == 0x1c0 && offsetof(BundleV3, preExposure) == 0x1d0);
+// The stage context the host's stage dispatcher hands each add-on (size 0x70 version 1): hook point 1 (upscale),
+// phase 1 (before), the bundle, the four write-owner ids (-1: unclaimed), and what the NR stage writes back: its
+// corrected copy of the colour and whether it substituted it.
+struct StageContext
+{
+    UINT size = 0x70, version = 1;
+    UINT point = 1, phase = 1;
+    UINT64 capabilities = 0;
+    BundleV3* bundle = nullptr;
+    int owners[4] { -1, -1, -1, -1 };
+    ResourceV2 result {};
+    UINT substituted = 0, formatChanged = 0;
+    unsigned char rest[0x10] {};
+};
+static_assert(sizeof(StageContext) == 0x70 && offsetof(StageContext, result) == 0x30);
+static_assert(offsetof(StageContext, substituted) == 0x58);
+using NrStageFn = int(__fastcall*)(int, StageContext*);
+// The HIP job counters and pending list. abi 3 has none: its work is in the D3D12 list and retires with our fence.
+UINT NativeJobDone(const AmdLayout* L, HMODULE h)
+{
+    return L->jobDone ? static_cast<UINT>(InterlockedCompareExchange(
+                            reinterpret_cast<volatile LONG*>(&At<UINT>(h, L->jobDone)), 0, 0))
+                      : UINT_MAX;
+}
+UINT NativeTimeouts(const AmdLayout* L, HMODULE h)
+{
+    return L->timeoutCount ? static_cast<UINT>(InterlockedCompareExchange(
+                                 reinterpret_cast<volatile LONG*>(&At<UINT>(h, L->timeoutCount)), 0, 0))
+                           : 0;
+}
+void* NativePending(const AmdLayout* L, HMODULE h) { return L->pendingList ? At<void*>(h, L->pendingList) : nullptr; }
 } // namespace
 const char* IdentifyRuntimeName(const std::filesystem::path& passDll)
 {
@@ -253,6 +313,81 @@ const char* IdentifyRuntimeName(const std::filesystem::path& passDll)
 std::atomic<int> g_ngxArm { 0 };
 std::atomic<HMODULE> g_ngxHostModule { nullptr };
 std::atomic<const AmdLayout*> g_ngxLayout { nullptr };
+
+// 0.9.0's DLSS-FG options ([DlssNr] HostFg*) into the host's neuralhub.ini. Unknown values fall back to the host's own
+// defaults (the game's multiplier, Auto, Fast).
+static void WriteHostFgSettings(const std::filesystem::path& ini, bool fg)
+{
+    const auto* cfg = Config::Instance();
+    const auto set = [&](const char* section, const char* key, const std::string& value)
+    { WritePrivateProfileStringA(section, key, value.c_str(), ini.string().c_str()); };
+    std::string mode = "Game", fixed = "4x";
+    const auto multiplier = cfg->HostFgMultiplier.value_or_default();
+    if (_stricmp(multiplier.c_str(), "Dynamic") == 0)
+        mode = "Dynamic";
+    else if (multiplier.size() == 2 && multiplier[0] >= '2' && multiplier[0] <= '6' && tolower(multiplier[1]) == 'x')
+        mode = "Fixed", fixed = std::string(1, multiplier[0]) + "x";
+    std::string preset = cfg->HostFgPreset.value_or_default();
+    if (preset != "A" && preset != "B" && preset != "C")
+        preset = "Auto";
+    const std::string quality = _stricmp(cfg->HostFgQuality.value_or_default().c_str(), "Reference") == 0 ? "Reference"
+                                                                                                            : "Fast";
+    set("FrameGeneration", "Provider", fg ? "DLSS-FG" : "Off");
+    set("FrameGeneration", "MultiplierMode", mode);
+    set("FrameGeneration", "Multiplier", fixed);
+    set("DLSS-FG", "Preset", preset);
+    set("DLSS-FG", "Quality", quality);
+    set("DLSS-FG", "MaxMultiplier", "Auto");
+}
+
+bool IsNgxHostAddress(const void* address)
+{
+    HMODULE h = g_ngxHostModule.load(std::memory_order_acquire);
+    HMODULE owner = nullptr;
+    return h && GetModuleHandleExW(GET_MODULE_HANDLE_EX_FLAG_FROM_ADDRESS | GET_MODULE_HANDLE_EX_FLAG_UNCHANGED_REFCOUNT,
+                                   static_cast<LPCWSTR>(address), &owner) &&
+           owner == h;
+}
+
+static void* NgxHostDlssgWrapper(void* original, std::uint32_t AmdLayout::* wrapper, std::uint32_t AmdLayout::* slot,
+                                 std::uint32_t AmdLayout::* armed)
+{
+    HMODULE h = g_ngxHostModule.load(std::memory_order_acquire);
+    const AmdLayout* L = g_ngxLayout.load(std::memory_order_acquire);
+    if (!original || !h || !L || !(L->*wrapper) || g_ngxArm.load(std::memory_order_acquire) != 1 ||
+        !DlssNr::AmdBridge::NeuralHubFgServed())
+        return nullptr;
+    At<void* volatile>(h, L->*slot) = original;
+    if (armed && L->*armed)
+        At<volatile std::uint8_t>(h, L->*armed) = 1;
+    return reinterpret_cast<std::uint8_t*>(h) + L->*wrapper;
+}
+void* NgxHostDlssgSetOptions(void* original)
+{
+    return NgxHostDlssgWrapper(original, &AmdLayout::fgSetOptions, &AmdLayout::fgSetOptionsOriginal,
+                               &AmdLayout::fgSetOptionsArmed);
+}
+void* NgxHostDlssgGetState(void* original)
+{
+    return NgxHostDlssgWrapper(original, &AmdLayout::fgGetState, &AmdLayout::fgGetStateOriginal, nullptr);
+}
+
+void NgxHostFgSettingsChanged()
+{
+    HMODULE h = g_ngxHostModule.load(std::memory_order_acquire);
+    const AmdLayout* L = g_ngxLayout.load(std::memory_order_acquire);
+    if (!h || !L || !L->settingsVersion || g_ngxArm.load(std::memory_order_acquire) != 1)
+        return;
+    wchar_t path[MAX_PATH] {};
+    const DWORD length = GetModuleFileNameW(h, path, MAX_PATH);
+    if (!length || length >= MAX_PATH)
+        return;
+    const auto ini = std::filesystem::path(path).parent_path() / L"neuralhub.ini";
+    char provider[32] {};
+    GetPrivateProfileStringA("FrameGeneration", "Provider", "", provider, sizeof(provider), ini.string().c_str());
+    WriteHostFgSettings(ini, strcmp(provider, "DLSS-FG") == 0);
+    InterlockedIncrement(&At<volatile LONG>(h, L->settingsVersion));
+}
 
 namespace
 {
@@ -384,6 +519,14 @@ void NgxSubmitted(ID3D12CommandQueue* queue, UINT n, ID3D12CommandList* const* l
         return;
     HMODULE h = g_ngxHostModule.load(std::memory_order_acquire);
     const AmdLayout* L = g_ngxLayout.load(std::memory_order_acquire);
+    // 0.9.0 on HIP (RX 6000): what its ExecuteCommandLists detour does after the game's submission, every time.
+    if (h && L && L->abi >= 3)
+    {
+        using HipNotifyFn = void (*)(UINT, ID3D12CommandList* const*);
+        if (auto notify = At<HipNotifyFn volatile>(h, L->ngxNotifyChain))
+            notify(n, lists);
+        return;
+    }
     NotifyNgxLists(h, L, queue, n, lists, false);
 }
 
@@ -562,7 +705,14 @@ bool ArmDlssNgx(HMODULE hostModule, const AmdLayout* L, const char* tag,
                 std::to_string(reinterpret_cast<std::uintptr_t>(state)) + " firstPresentFlag=" +
                 std::to_string(presentFlag) + " (" + RvaHex(L->ngxPresentFlag) + ")");
             // Step 1c: only a verified publish arms the gates.
-            if (state && presentFlag == 1)
+            // 0.9.0 maps no gate bytes: its CreateFeature-once functions pass on the published device alone and must
+            // run to open their engines.
+            if (state && presentFlag == 1 && !L->ngxGateSrInit)
+            {
+                log("AMD NGX arm: " + name + ": the feature gates open at each CreateFeature (engine self-tests)");
+                armed = true;
+            }
+            else if (state && presentFlag == 1)
             {
                 // Step 2: arm the SR/RR evaluate-gate bytes. init ("present published"), gpu
                 // (the CreateFeature-once functions run the module's own RDNA3/4 check afterwards)
@@ -640,6 +790,12 @@ bool ArmDlssNgx(HMODULE hostModule, const AmdLayout* L, const char* tag,
     State::Instance().NeuralHubArmOk = true;
     log("AMD NGX arm: " + name + ": DLSS-SR/DLSS-RR via NeuralHub host armed");
     return true;
+}
+// The hosted runtime's message boxes go to the log: a modal box would hold the game behind it.
+static int WINAPI HostMessageBox(HWND, LPCSTR text, LPCSTR caption, UINT)
+{
+    LOG_WARN("NeuralHub host message ({}): {}", caption ? caption : "", text ? text : "");
+    return IDOK;
 }
 struct Backend::Impl
 {
@@ -780,6 +936,8 @@ struct Backend::Impl
     // entry. Reading it is therefore the real guard.
     bool NativeRebuilding() const
     {
+        if (L && L->abi >= 3)
+            return false; // its rebuilds happen inside the stage call, in the list being recorded
         if (!L || !L->recreate)
             return true; // unknown layout: assume the worst
         for (UINT i = 0; i < runtime.size(); ++i)
@@ -908,9 +1066,9 @@ struct Backend::Impl
         for (UINT i = 0; i < runtime.size(); ++i)
             if (auto h = runtime[i])
                 Log("AMD boundary pass " + std::to_string(i + 1) +
-                    " native=" + std::to_string(At<UINT>(h, L->jobDone)) + "/" + std::to_string(traced->jobs[i]) +
-                    " nativePending=" + std::to_string(reinterpret_cast<uintptr_t>(At<void*>(h, L->pendingList))) +
-                    " timeouts=" + std::to_string(At<UINT>(h, L->timeoutCount)));
+                    " native=" + std::to_string(NativeJobDone(L, h)) + "/" + std::to_string(traced->jobs[i]) +
+                    " nativePending=" + std::to_string(reinterpret_cast<uintptr_t>(NativePending(L, h))) +
+                    " timeouts=" + std::to_string(NativeTimeouts(L, h)));
         if (FAILED(removed) && !deviceLostReported)
         {
             deviceLostReported = true;
@@ -972,8 +1130,7 @@ struct Backend::Impl
                 jobs += std::to_string(sl.jobs[i]);
                 UINT done = 0;
                 if (L && i < runtime.size() && runtime[i])
-                    done = static_cast<UINT>(InterlockedCompareExchange(
-                        reinterpret_cast<volatile LONG*>(&At<UINT>(runtime[i], L->jobDone)), 0, 0));
+                    done = NativeJobDone(L, runtime[i]);
                 dones += std::to_string(done);
             }
             Log("AMD slot-snap k=" + std::to_string(k) +
@@ -1007,8 +1164,7 @@ struct Backend::Impl
         const UINT passCount = sl.passCount == Slot::kPassUnset ? 0u : sl.passCount;
         for (UINT i = 0; i < passCount; ++i)
         {
-            const auto done = static_cast<UINT>(
-                InterlockedCompareExchange(reinterpret_cast<volatile LONG*>(&At<UINT>(runtime[i], L->jobDone)), 0, 0));
+            const auto done = NativeJobDone(L, runtime[i]);
             nativeDone &= sl.jobs[i] != 0 && done >= sl.jobs[i];
 #ifdef AMD_RETIRE_DIAGNOSTICS
             // sample is null for every slot except the one RetireSubmission
@@ -1017,7 +1173,7 @@ struct Backend::Impl
             if (sample)
                 sample->done[i] = done;
 #endif
-            timedOut |= At<UINT>(runtime[i], L->timeoutCount) > observedTimeouts[i];
+            timedOut |= NativeTimeouts(L, runtime[i]) > observedTimeouts[i];
         }
         auto gpuDone = fence->GetCompletedValue();
         if (gpuDone == UINT64_MAX && !deviceLostReported)
@@ -1071,7 +1227,9 @@ struct Backend::Impl
             {
                 ++completedFrames;
                 lastCompleted = lastSubmitted;
-                status = "Completed AMD pre-SR passes=" + std::to_string(passCount) + " at " + std::to_string(width) +
+                // A hosted runtime (0.8.0 on) runs its passes inside one job: the count is the runtime's.
+                status = "Completed AMD pre-SR passes=" +
+                         std::to_string(L && L->abi >= 2 ? runtimePasses : passCount) + " at " + std::to_string(width) +
                          "x" + std::to_string(height);
                 if (completedFrames <= 3 || completedFrames % 120 == 0)
                     Log(status);
@@ -1144,7 +1302,7 @@ struct Backend::Impl
             // taken and how far the native counter had progressed.
             if (++skipWaits <= 3 || skipWaits % 300 == 0)
                 Log("AMD wait skipped (not rebuilding); count=" + std::to_string(skipWaits) +
-                    " nativeDone=" + std::to_string(L && runtime[0] ? At<UINT>(runtime[0], L->jobDone) : 0) +
+                    " nativeDone=" + std::to_string(L && runtime[0] ? NativeJobDone(L, runtime[0]) : 0) +
                     " job=" + std::to_string(slots[k].jobs[0]));
             return;
         }
@@ -1178,8 +1336,7 @@ struct Backend::Impl
                     nativeDone = false;
                     break;
                 }
-                const auto done = static_cast<UINT>(InterlockedCompareExchange(
-                    reinterpret_cast<volatile LONG*>(&At<UINT>(runtime[i], L->jobDone)), 0, 0));
+                const auto done = NativeJobDone(L, runtime[i]);
                 if (done < slots[k].jobs[i])
                 {
                     nativeDone = false;
@@ -1270,6 +1427,8 @@ struct Backend::Impl
                 Log("AMD runtime: dlssnr_amd_host\\" + HipRuntimeLoad::Utf8(name) + " copied from " +
                     (fromLibrary ? "OptiScaler's library folder" : "game folder"));
         }
+        if (L->abi >= 3)
+            return WriteHostIni090(folder);
         // NVIDIA's DLSS provider DLLs next to the host module arm the DLSS-SR/DLSS-RR
         // evaluate gates (GATE-REPORT-0.8.0.md): with them present this build's arm step
         // takes the game's NGX evaluates through DLSS's own network. Without them the
@@ -1340,6 +1499,81 @@ struct Backend::Impl
         Log("AMD runtime: neuralhub.ini [Compute] Backend=" + hostBackend +
             ", [Debug] HipZeroCopy=" + (zeroCopy ? "1" : "0"));
         return folder;
+    }
+    // 0.9.0 runs every network on one compute runtime (D3D12, or HIP on an RX 6000) and opens it itself, so its NR and
+    // its DLSS-FG run together. Each provider is on when NVIDIA's DLL it takes its weights from sits beside the host;
+    // its NR add-on stays off here (OptiScaler calls the NR stage itself), and the DLSS-FG options come from the INI.
+    std::filesystem::path WriteHostIni090(const std::filesystem::path& folder)
+    {
+        std::error_code ec;
+        const bool sr = std::filesystem::exists(folder / L"nvngx_dlss.dll", ec);
+        const bool rr = std::filesystem::exists(folder / L"nvngx_dlssd.dll", ec);
+        const LUID luid = device->GetAdapterLuid();
+        const bool fg = DlssNr::AmdBridge::NeuralHubFgInstalled() && DlssNr::AmdBridge::HostD3d12Supported(&luid);
+        {
+            std::ofstream ini(folder / L"neuralhub.ini", std::ios::binary | std::ios::trunc);
+            ini << "; Written by OptiScaler on every load: the runtime is hosted.\r\n[Upscaling]\r\nProvider="
+                << (sr ? "DLSS-SR" : "Passthrough") << "\r\n[DLSS-SR]\r\nModel=Auto\r\n[RayReconstruction]\r\nProvider="
+                << (rr ? "DLSS-RR" : "Passthrough") << "\r\n[Enhancement]\r\nProvider=Off\r\n[Compatibility]\r\n"
+                << "GpuSpoof=" << (fg ? "Streamline" : "Off")
+                << "\r\nIgnoreHagsForFrameGeneration=" << (fg ? "Auto" : "Off") << "\r\n";
+            if (!ini)
+                throw std::runtime_error("Could not write dlssnr_amd_host\\neuralhub.ini");
+        }
+        WriteHostFgSettings(folder / L"neuralhub.ini", fg);
+        Log(std::string("AMD runtime: neuralhub.ini: DLSS-SR ") + (sr ? "on" : "off (no nvngx_dlss.dll)") +
+            ", DLSS-RR " + (rr ? "on" : "off (no nvngx_dlssd.dll)") + ", DLSS-FG " + (fg ? "on" : "off"));
+        return folder;
+    }
+    // abi 3: the runtime reads its weights from its own folder. Its network is CC (dlssnr_on_amd_weights_cc.bin) when the
+    // nvngx_dlssnr.dll it is given has it (310.9.16 and later), HT (dlssnr_on_amd_weights.bin) otherwise, and with no
+    // DLL at all whichever weights file is there, CC first. The DLL and the weights files come from beside the passes,
+    // OptiScaler's library folder or the game's executable; a DLL is copied again only when it changed. Then the model
+    // is resolved and the weights extracted, as the add-on's first present does.
+    void PrepareD3d12Weights(HMODULE h, const std::filesystem::path& folder)
+    {
+        wchar_t exe[MAX_PATH] {};
+        GetModuleFileNameW(nullptr, exe, MAX_PATH);
+        const std::filesystem::path sources[] { directory, DlssNr::AmdBridge::LibraryFolder(),
+                                                std::filesystem::path(exe).parent_path() };
+        for (const auto& name : { L"nvngx_dlssnr.dll", L"dlssnr_on_amd_weights_cc.bin", L"dlssnr_on_amd_weights.bin" })
+        {
+            std::error_code ec;
+            const auto dst = folder / name;
+            for (const auto& source : sources)
+            {
+                const auto src = source / name;
+                if (!std::filesystem::exists(src, ec) || std::filesystem::equivalent(src, dst, ec))
+                    continue;
+                if (std::filesystem::exists(dst, ec) &&
+                    std::filesystem::file_size(src, ec) == std::filesystem::file_size(dst, ec) &&
+                    std::filesystem::last_write_time(src, ec) == std::filesystem::last_write_time(dst, ec))
+                    break;
+                std::filesystem::copy_file(src, dst, std::filesystem::copy_options::overwrite_existing, ec);
+                Log("AMD runtime: dlssnr_amd_host\\" + HipRuntimeLoad::Utf8(name) +
+                    (ec ? " could not be copied: " + ec.message() : " copied from " + HipRuntimeLoad::Utf8(src.wstring())));
+                break;
+            }
+        }
+        // With nothing to build from, the runtime's own weights step stops the game with a message box: say it here.
+        if (!std::filesystem::exists(folder / L"nvngx_dlssnr.dll") &&
+            !std::filesystem::exists(folder / L"dlssnr_on_amd_weights_cc.bin") &&
+            !std::filesystem::exists(folder / L"dlssnr_on_amd_weights.bin"))
+            throw std::runtime_error("danielblnc " + std::string(L->name) +
+                                     " has no NR weights: put nvngx_dlssnr.dll (310.9.16 or later for the CC network) "
+                                     "or dlssnr_on_amd_weights.bin beside OptiScaler; DLSS-SR/RR/FG are not affected");
+        At<int>(h, L->model) = 0;
+        At<uint8_t>(h, L->weightsOnce) = 1;
+        reinterpret_cast<void (*)(bool)>(reinterpret_cast<uintptr_t>(h) + L->modelResolve)(true);
+        reinterpret_cast<void (*)()>(reinterpret_cast<uintptr_t>(h) + L->prepareWeights)();
+        if (!std::filesystem::exists(folder / L"dlssnr_on_amd_weights_cc.bin") &&
+            !std::filesystem::exists(folder / L"dlssnr_on_amd_weights.bin"))
+            throw std::runtime_error("danielblnc " + std::string(L->name) +
+                                     " has no weights: put nvngx_dlssnr.dll (310.9.16 or later for the CC network) or "
+                                     "dlssnr_on_amd_weights.bin beside OptiScaler (see dlssnr_amd_host\\dlssnr_on_amd.log)");
+        Log(std::string("AMD runtime: NR network ") +
+            (std::filesystem::exists(folder / L"dlssnr_on_amd_weights_cc.bin") ? "CC" : "HT") +
+            " weights ready in dlssnr_amd_host");
     }
     // abi 2 without dlssnr_on_amd_weights.bin beside the passes: the runtime builds it from nvngx_dlssnr.dll in its
     // own folder (copied there from beside the passes or the game's executable), as its first present would.
@@ -1415,7 +1649,6 @@ struct Backend::Impl
         }
         if (i > 0 && L && L->abi >= 2)
             throw std::runtime_error("AMD runtime " + std::string(L->name) + " runs its passes in one module");
-        InitHip();
         auto path = directory / (modules + std::to_wstring(i + 1) + L".dll");
         // One module per pass, so one file per pass: passes 2 and 3 are copies of pass 1, made here when missing or
         // of another runtime, so a runtime is installed by replacing pass 1 alone. Pass 1 loaded first and set L.
@@ -1439,6 +1672,18 @@ struct Backend::Impl
             throw std::runtime_error("Mixed AMD runtime versions across passes");
         L = identified;
         Log(std::string("AMD runtime ") + L->name);
+        // From 0.9.0 the networks run on the host's D3D12 compute runtime (RX 7000 and newer) or, on an RX 6000, on
+        // AMD's HIP runtime from the HIP SDK, which the host opens itself in place of D3D12 (no DLSS-FG there).
+        if (L->abi >= 3)
+        {
+            const LUID luid = device->GetAdapterLuid();
+            if (!DlssNr::AmdBridge::HostD3d12Supported(&luid) && !DlssNr::AmdBridge::HostHipSupported(&luid))
+                throw std::runtime_error("danielblnc " + std::string(L->name) +
+                                         " runs on RX 6000 (HIP SDK) and newer cards; pick mochizuki or an earlier "
+                                         "danielblnc on this GPU");
+        }
+        else
+            InitHip();
         auto weights = directory / L"dlssnr_on_amd_weights.bin";
         const bool host = L->abi >= 2;
         if (!std::filesystem::exists(weights) && !(host && L->prepareWeights))
@@ -1450,9 +1695,19 @@ struct Backend::Impl
             hostFolder = PrepareHostModule(path);
             h = RuntimeHostLoad::LoadHost((hostFolder / L"neuralhub_host.dll").c_str(), L);
             runtime[i] = h;
+            if (L->messageBoxIat)
+            {
+                auto import = reinterpret_cast<void**>(reinterpret_cast<uintptr_t>(h) + L->messageBoxIat);
+                DWORD protection = 0;
+                if (VirtualProtect(import, sizeof(void*), PAGE_READWRITE, &protection))
+                {
+                    InterlockedExchangePointer(import, reinterpret_cast<void*>(&HostMessageBox));
+                    VirtualProtect(import, sizeof(void*), protection, &protection);
+                }
+            }
             Log("AMD runtime host mode: loaded as neuralhub_host.dll, its hooks and interceptors off; host owns "
                 "submission and configuration");
-            if (!std::filesystem::exists(weights))
+            if (L->abi < 3 && !std::filesystem::exists(weights))
                 weights = BuildHostWeights(h, hostFolder);
         }
         else
@@ -1497,17 +1752,20 @@ struct Backend::Impl
         else
             Log("AMD runtime has no D3DCompile import; using engine default");
         // All passes notify after the bridge's single real submission.
-        At<NotifyFn>(h, L->trampoline) = AlreadySubmitted;
+        if (L->trampoline)
+            At<NotifyFn>(h, L->trampoline) = AlreadySubmitted;
 
         At<ID3D12Device*>(h, L->device) = device.Get();
         device->AddRef();
         At<ID3D12CommandQueue*>(h, L->queue) = queue.Get();
         queue->AddRef();
-        At<int>(h, L->hipOrdinal) = hipDevice;
+        if (L->hipOrdinal)
+            At<int>(h, L->hipOrdinal) = hipDevice;
         // [Compute] Backend=D3D12 (DLSS-FG needs it): open the host's D3D12 runtime with the seeded device before
-        // anything dispatches, as its EnsureCompute does at the first present (AmdLayout.h, computeOpen).
+        // anything dispatches, as its EnsureCompute does at the first present (AmdLayout.h, computeOpen). 0.9.0 has
+        // no other runtime on RX 7000 and newer.
         hostD3d12 = host && L->computeMode && At<int>(h, L->computeMode) == 2;
-        if (hostD3d12)
+        if (hostD3d12 || L->abi >= 3)
             OpenHostD3d12(h);
         // NeuralHub 0.8.0 NGX host arming (GATE-REPORT-0.8.0.md): with device, queue and HIP
         // ordinal seeded, publish the "first Present" state once through the host's own
@@ -1515,8 +1773,13 @@ struct Backend::Impl
         // routed into this module pass the gates on an AMD GPU. Idempotent, once per process.
         if (L->ngxPublishSlot)
             ArmDlssNgx(h, L, L->name, [this](const std::string& s) { Log(s); });
-        At<uint8_t>(h, L->configuredInline) = 1;
-        At<uint8_t>(h, L->interop) = 1;
+        // After the arm: without NR weights only the NR fails, DLSS-SR/RR/FG stay served.
+        if (L->abi >= 3)
+            PrepareD3d12Weights(h, hostFolder);
+        if (L->configuredInline)
+            At<uint8_t>(h, L->configuredInline) = 1;
+        if (L->interop)
+            At<uint8_t>(h, L->interop) = 1;
         At<uint8_t>(h, L->enabled) = 1;
         if (L->fsrInputs)
             At<uint8_t>(h, L->fsrInputs) = 1;
@@ -1539,13 +1802,16 @@ struct Backend::Impl
             At<uintptr_t>(h, L->initCallback) = reinterpret_cast<uintptr_t>(h) + L->initCallbackFn;
         // On D3D12 the host's own NR setup (0x2bd90) skips the HIP engine's init too: the network's weights load into
         // VRAM at its first upscale.
-        if (hostD3d12)
+        if (L->abi >= 3)
+            Log("AMD runtime: NR on the host's D3D12 compute runtime, recorded into the game's command list (no HIP, "
+                "no wait); its weights load into VRAM at the first frame");
+        else if (hostD3d12)
             Log("AMD runtime: D3D12 compute, the HIP engine's init is skipped (NR weights load at the first upscale)");
         else if (hipSet(hipDevice) != 0 || !reinterpret_cast<InitFn>(reinterpret_cast<uintptr_t>(h) + L->init)(
                                                reinterpret_cast<void*>(reinterpret_cast<uintptr_t>(h) + L->engine), &file))
             throw std::runtime_error("AMD engine initialization failed");
         // 0.8.0 keeps the inline switch in the engine object, which init constructs with inline on.
-        if (host)
+        if (host && L->configuredInline)
             At<uint8_t>(h, L->configuredInline) = 1;
         // SpinDraw must be set before the first staging Record so A can create
         // its 1-pixel-draw PSO. AmdGraphicsWait=1 requests new wait; otherwise original wait.
@@ -1560,7 +1826,8 @@ struct Backend::Impl
             Log(want ? std::string("AMD runtime: SpinDraw=1 (new wait via AmdGraphicsWait)")
                      : std::string("AMD runtime: SpinDraw=0 (original wait)"));
         }
-        At<uint8_t>(h, L->initDone) = 1;
+        if (L->initDone)
+            At<uint8_t>(h, L->initDone) = 1;
         initialized[i] = true;
         Log("Initialized independent AMD pass " + std::to_string(i + 1));
     }
@@ -1637,7 +1904,8 @@ Backend::Backend(ID3D12Device* d, ID3D12CommandQueue* q, const std::filesystem::
     // not be told apart.
     p->LogDiagnostic("AMD graphics build source=" AMD_GRAPHICS_SOURCE_ID);
     p->Log("AMD submission revision 20260927-1.8.9: multi-slot default; 0.3.1/0.4.x new wait with guarded restore; "
-           "Every-frame back on Ins menu; runtime 0.8.0 (host mode), 0.6.0, 0.5.1, 0.5.0, 0.4.3, 0.4.2 or 0.4.1" +
+           "Every-frame back on Ins menu; runtime 0.9.0 (host mode, D3D12), 0.8.0 (host mode), 0.6.0, 0.5.1, 0.5.0, "
+           "0.4.3, 0.4.2 or 0.4.1" +
            std::string(kBuildTag));
     try
     {
@@ -1844,8 +2112,7 @@ ID3D12Resource* Backend::Record(ID3D12GraphicsCommandList* cmd, const Frame& inc
     for (UINT i = 0; i < p->runtime.size(); ++i)
         if (auto h = p->runtime[i])
         {
-            UINT count = static_cast<UINT>(
-                InterlockedCompareExchange(reinterpret_cast<volatile LONG*>(&At<UINT>(h, p->L->timeoutCount)), 0, 0));
+            UINT count = NativeTimeouts(p->L, h);
             if (count > p->observedTimeouts[i])
             {
                 p->timeoutEvents += count - p->observedTimeouts[i];
@@ -2320,6 +2587,92 @@ ID3D12Resource* Backend::Record(ID3D12GraphicsCommandList* cmd, const Frame& inc
                    " settings=" + std::to_string(settingsChanged) + " explicit=" + std::to_string(explicitReset) +
                    " gap=" + std::to_string(gap));
         }
+        if (L->abi >= 3)
+        {
+            // The NR add-on's own stage on a bundle of ours: it records the network into cmd and hands back its copy
+            // of the colour with the correction applied, which goes back into the slot's colour for what follows.
+            auto r = p->runtime[0];
+            At<uint8_t>(r, L->temporal) = cfg.everyFrame ? 0 : 1;
+            if (f.reset || resize || guideChange || passChange || p->resetAfterTimeout || settingsChanged ||
+                explicitReset || gap)
+                At<uint8_t>(r, L->resetHistory) = 1;
+            At<UINT>(r, L->depthInverted) = f.depthInverted;
+            At<uint8_t>(r, L->explicitDepth) = 1;
+            At<float>(r, L->tone) = cfg.tone;
+            At<float>(r, L->structure) = cfg.structure;
+            At<float>(r, L->skin) = cfg.skin;
+            At<float>(r, L->scale) = cfg.strength * 4.f / 128.f;
+            At<int>(r, L->quality) = cfg.superfast ? 2 : cfg.fast ? 1 : 0;
+            At<int>(r, L->style) = int(cfg.style);
+            At<int>(r, L->toneCurve) = int(cfg.toneCurve);
+            At<float>(r, L->toneLift) = cfg.toneLift;
+            At<uint8_t>(r, L->useGameExposure) = cfg.gameExposure ? 1 : 0;
+            At<UINT>(r, L->toneChannels) = cfg.toneChannels ? 1u : 0u;
+            At<UINT>(r, L->charMask) = 1;
+            const int count = static_cast<int>(p->runtimePasses);
+            if (At<int>(r, L->passCount) != count)
+            {
+                At<int>(r, L->passCount) = count;
+                p->Log("AMD runtime passes: " + std::to_string(count) + " (inside the runtime's job)");
+            }
+            for (UINT k = 0; k < 3; ++k)
+            {
+                At<int>(r, L->passStyle + 4 * k) = int(cfg.style);
+                At<float>(r, L->passStructure + 4 * k) = cfg.structure;
+                At<float>(r, L->passSkin + 4 * k) = cfg.skin;
+                At<float>(r, L->passTone + 4 * k) = k == 0 ? cfg.tone : 0;
+            }
+            constexpr auto read = D3D12_RESOURCE_STATE_NON_PIXEL_SHADER_RESOURCE;
+            BundleV3 bundle {};
+            bundle.frame = p->frames + 1;
+            bundle.list = cmd;
+            bundle.colour = DescribeV2(r, L, sl->colour.Get(), read);
+            bundle.motion = DescribeV2(r, L, motion, read);
+            bundle.depth = DescribeV2(r, L, depth, read);
+            bundle.exposure = DescribeV2(r, L, exposureSource ? sl->exposureCopy.Get() : nullptr, read);
+            bundle.fields = 1 | 4 | 8 | 0x10 | (exposureSource ? 0x20 : 0);
+            bundle.mvScale[0] = f.motionScaleX * (resampleMotion ? float(w) / mvW : 1.0f);
+            bundle.mvScale[1] = f.motionScaleY * (resampleMotion ? float(h) / mvH : 1.0f);
+            bundle.render[0] = bundle.upscale[0] = w;
+            bundle.render[1] = bundle.upscale[1] = h;
+            StageContext stage {};
+            stage.bundle = &bundle;
+            if (++p->recordCalls <= 3 || p->recordCalls % 300 == 0)
+                p->Log("AMD NR stage enter: n=" + std::to_string(p->recordCalls));
+            const auto callStart = std::chrono::steady_clock::now();
+            reinterpret_cast<NrStageFn>(reinterpret_cast<uintptr_t>(r) + L->nrStage)(1, &stage);
+            const auto callMicros =
+                std::chrono::duration_cast<std::chrono::microseconds>(std::chrono::steady_clock::now() - callStart)
+                    .count();
+            if (At<uint8_t>(r, L->nativeFailure))
+            {
+                p->failed = true;
+                p->Log("AMD runtime native failure (see dlssnr_amd_host\\dlssnr_on_amd.log)");
+            }
+            else if (stage.substituted && stage.result.resource)
+            {
+                const auto state = static_cast<D3D12_RESOURCE_STATES>(stage.result.state);
+                Barrier(cmd, stage.result.resource, state, D3D12_RESOURCE_STATE_COPY_SOURCE);
+                Barrier(cmd, sl->colour.Get(), read, D3D12_RESOURCE_STATE_COPY_DEST);
+                D3D12_TEXTURE_COPY_LOCATION from {}, to {};
+                from.pResource = stage.result.resource;
+                to.pResource = sl->colour.Get();
+                D3D12_BOX box { 0, 0, 0, w, h, 1 };
+                cmd->CopyTextureRegion(&to, 0, 0, 0, &from, &box);
+                Barrier(cmd, sl->colour.Get(), D3D12_RESOURCE_STATE_COPY_DEST, read);
+                Barrier(cmd, stage.result.resource, D3D12_RESOURCE_STATE_COPY_SOURCE, state);
+                accepted = 1;
+                sl->jobs[0] = 1;
+                if (p->recordCalls <= 3 || p->recordCalls % 300 == 0)
+                    p->Log("AMD NR stage ok: n=" + std::to_string(p->recordCalls) +
+                           " call_us=" + std::to_string(callMicros) + " slot=" +
+                           std::to_string(static_cast<UINT>(sl - &p->slots[0])));
+            }
+            else if (p->recordCalls <= 3 || p->recordCalls % 300 == 0)
+                p->Log("AMD NR stage: no result this frame (the runtime may still be building its pipelines; see "
+                       "dlssnr_amd_host\\dlssnr_on_amd.log)");
+        }
+        else
         for (UINT i = 0; i < p->activePasses; ++i)
         {
             auto r = p->runtime[i];
@@ -2887,6 +3240,23 @@ void Backend::Submitted(ID3D12CommandQueue* queue, UINT n, ID3D12CommandList* co
         p->completionOrderValid = false;
         p->Log("AMD submission was not prepared on this queue; retaining resources");
     }
+    // abi 3: the network was recorded into this very list; there is nothing to wake, only our completion to signal.
+    if (L->abi >= 3)
+    {
+        const auto value = ++p->serial;
+        if (FAILED(queue->Signal(p->fence.Get(), value)))
+        {
+            p->failed = true;
+            p->Log("D3D12 completion Signal failed; resources retained");
+            return;
+        }
+        stallwatch::Watch::Get().Arm(p->fence.Get(), value);
+        sl.completion.store(value);
+        sl.submission.Submit(GetTickCount64());
+        p->RetireSubmission(false, "Submitted");
+        NgxSubmitted(queue, n, lists);
+        return;
+    }
     // Notify uses this slot's recorded pass count. 0 = the runtime refused (no HIP job).
     const UINT passCount = (sl.passCount == Impl::Slot::kPassUnset) ? 0u : sl.passCount;
     bool ngxSrMatched = false, ngxRrMatched = false;
@@ -3013,7 +3383,7 @@ std::string Backend::Status() const
     for (UINT i = 0; L && i < p->runtime.size(); ++i)
         if (p->runtime[i])
         {
-            auto count = At<UINT>(p->runtime[i], L->timeoutCount);
+            auto count = NativeTimeouts(L, p->runtime[i]);
             if (count > p->observedTimeouts[i])
                 reportedTimeouts += count - p->observedTimeouts[i];
         }
@@ -3055,7 +3425,7 @@ bool Backend::Retry()
     if (p->AnySlotBusy() || completed == UINT64_MAX || completed < p->LatestCompletion())
         return false;
     for (auto h : p->runtime)
-        if (h && At<ID3D12CommandList*>(h, L->pendingList) != nullptr)
+        if (h && NativePending(L, h) != nullptr)
             return false;
     // A pass that never initialized cannot be retried: its module stays loaded half set up.
     for (UINT i = 0; i < p->runtime.size(); ++i)
@@ -3080,7 +3450,7 @@ bool Backend::Shutdown()
     if (p->AnySlotBusy() || completed == UINT64_MAX || completed < p->LatestCompletion())
         return false;
     for (auto h : p->runtime)
-        if (h && L)
+        if (h && L && L->shutdown)
         {
             if (p->hipSet)
                 p->hipSet(p->hipDevice);

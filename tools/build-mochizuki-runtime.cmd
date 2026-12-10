@@ -67,6 +67,12 @@ rem pipelines.json "int8" (include\i8.glsl); the host writes the int8 weights th
 python "%UP%\windows\build\build_network.py" rdna2 --tree linux --no-quad --int8 --out "%OUT%\dlssnr-amd\shaders-rdna2-int8" || goto fail
 rem The RenoDX stage's shaders in shaders\renodx\ (Slang 2026.19 is downloaded into toolchain\ on first use).
 python tools\build-mochizuki-renodx.py "%UP%" "%OUT%\dlssnr-amd\shaders\renodx" "%OBJ%\renodx" "%GLSLANG%\bin\glslang.exe" || goto fail
+rem No kernel the driver compiles may mix saturating and plain FP8 conversions: LLPC misplaces the MODE.FP16_OVFL writes
+rem of such a kernel. The aco\ and int4* sets below do mix, but they run only as ACO's machine code (records by SPIR-V hash).
+for %%s in (shaders shaders-rdna3 shaders-rdna2 shaders-rdna2-int8) do (
+  python -I tools\fp8_mix_check.py "%OUT%\dlssnr-amd\%%s" "%OUT%\dlssnr-amd\%%s\temporal" "%OUT%\dlssnr-amd\%%s\runtime" || goto fail
+)
+python -I tools\fp8_mix_check.py "%OUT%\dlssnr-amd\shaders\renodx" || goto fail
 rem ACO's network (LMXXF_NR_CREATE_FLAG_ACO): the Linux network's SPIR-V, which ACO's records were made from (each
 rem record is named by the hash of its SPIR-V, so these must build byte for byte as upstream's), and the records.
 python "%UP%\linux\build\build_network.py" rdna4 --out "%OUT%\dlssnr-amd\aco\shaders" || goto fail
@@ -81,35 +87,44 @@ rem with int4 layers, each Optimized layers level's network in int4\ (Balanced),
 rem the quantisation tables and settings (Ultra Performance's tables cover the others', and its folder makes the int4
 rem weights), their records in aco\int4\ and the aliases merged into aco\shell-aliases.txt (read once, at the ACO setup).
 rem MochizukiNrRuntime.dll makes both weights at first use, in aco-cache.
-python "%UP%\linux\build\build_network.py" rdna4 --optimized --out "%OUT%\dlssnr-amd\aco\optimized\shaders" || goto fail
-copy /y "%UP%\linux\data\optimized\dlssnr-optimized.delta" "%OUT%\dlssnr-amd\aco\optimized\" >nul || goto fail
-copy /y "%UP%\linux\data\optimized\dlssnr-optimized.sha256" "%OUT%\dlssnr-amd\aco\optimized\" >nul || goto fail
-copy /y "%UP%\linux\data\int4\rdna4\dlssnr-int4.sha256" "%OUT%\dlssnr-amd\aco\optimized\dlssnr-optimized-int4.sha256" >nul || goto fail
-python "%UP%\linux\build\build_network.py" rdna4 --int4 --out "%OUT%\dlssnr-amd\aco\int4\shaders" || goto fail
+python "%UP%\linux\build\build_network.py" rdna4 --network CC_SILVER_AARDWOLD_OPTIMIZED --out "%OUT%\dlssnr-amd\aco\optimized\shaders" || goto fail
+copy /y "%UP%\linux\data\CC_SILVER_AARDWOLD_OPTIMIZED\CC_SILVER_AARDWOLD_OPTIMIZED.delta" "%OUT%\dlssnr-amd\aco\optimized\dlssnr-optimized.delta" >nul || goto fail
+copy /y "%UP%\linux\data\CC_SILVER_AARDWOLD_OPTIMIZED\CC_SILVER_AARDWOLD_OPTIMIZED.bin.sha256" "%OUT%\dlssnr-amd\aco\optimized\dlssnr-optimized.sha256" >nul || goto fail
+copy /y "%UP%\linux\data\CC_SILVER_AARDWOLD_OPTIMIZED-balanced\rdna4\CC_SILVER_AARDWOLD_OPTIMIZED_INT4.bin.sha256" "%OUT%\dlssnr-amd\aco\optimized\dlssnr-optimized-int4.sha256" >nul || goto fail
+python "%UP%\linux\build\build_network.py" rdna4 --network CC_SILVER_AARDWOLD_OPTIMIZED-balanced --out "%OUT%\dlssnr-amd\aco\int4\shaders" || goto fail
 if not exist "%OUT%\dlssnr-amd\aco\int4\records" mkdir "%OUT%\dlssnr-amd\aco\int4\records"
 copy /y "%UP%\windows\data\aco\int4\records\*.nrp" "%OUT%\dlssnr-amd\aco\int4\records\" >nul || goto fail
 copy /y "%UP%\windows\data\aco\int4\shell-aliases.txt" "%OUT%\dlssnr-amd\aco\int4\" >nul || goto fail
 python -c "import sys,pathlib;a={};[a.setdefault(n,s)==s or sys.exit('conflicting ACO alias '+n) for f in sys.argv[1:] for n,s in (l.split() for l in pathlib.Path(f).read_text().splitlines() if l.strip())];pathlib.Path(sys.argv[1]).write_text(''.join(k+' '+v+chr(10) for k,v in sorted(a.items())))" "%OUT%\dlssnr-amd\aco\shell-aliases.txt" "%OUT%\dlssnr-amd\aco\int4\shell-aliases.txt" || goto fail
 for %%l in (int4 int4-performance int4-ultra) do (
   if exist "%OUT%\dlssnr-amd\%%l" rmdir /s /q "%OUT%\dlssnr-amd\%%l"
-  xcopy /e /i /q /y "%UP%\linux\data\int4\rdna4\vit" "%OUT%\dlssnr-amd\%%l\vit" >nul || goto fail
-  xcopy /e /i /q /y "%UP%\linux\data\int4\rdna4\swin" "%OUT%\dlssnr-amd\%%l\swin" >nul || goto fail
-  copy /y "%UP%\linux\data\int4\rdna4\settings.txt" "%OUT%\dlssnr-amd\%%l\" >nul || goto fail
+  xcopy /e /i /q /y "%UP%\linux\data\CC_SILVER_AARDWOLD_OPTIMIZED-balanced\rdna4\vit" "%OUT%\dlssnr-amd\%%l\vit" >nul || goto fail
+  xcopy /e /i /q /y "%UP%\linux\data\CC_SILVER_AARDWOLD_OPTIMIZED-balanced\rdna4\swin" "%OUT%\dlssnr-amd\%%l\swin" >nul || goto fail
+  copy /y "%UP%\linux\data\CC_SILVER_AARDWOLD_OPTIMIZED-balanced\rdna4\settings.txt" "%OUT%\dlssnr-amd\%%l\" >nul || goto fail
 )
-xcopy /e /i /q /y "%UP%\linux\data\int4-ultra\rdna4" "%OUT%\dlssnr-amd\int4-ultra" >nul || goto fail
+xcopy /e /i /q /y "%UP%\linux\data\CC_SILVER_AARDWOLD_OPTIMIZED-ultra\rdna4" "%OUT%\dlssnr-amd\int4-ultra" >nul || goto fail
 xcopy /e /i /q /y "%OUT%\dlssnr-amd\aco\int4\shaders" "%OUT%\dlssnr-amd\int4\shaders" >nul || goto fail
-python "%UP%\linux\build\build_network.py" rdna4 --performance --out "%OUT%\dlssnr-amd\int4-performance\shaders" || goto fail
-python "%UP%\linux\build\build_network.py" rdna4 --ultra --out "%OUT%\dlssnr-amd\int4-ultra\shaders" || goto fail
+python "%UP%\linux\build\build_network.py" rdna4 --network CC_SILVER_AARDWOLD_OPTIMIZED-performance --out "%OUT%\dlssnr-amd\int4-performance\shaders" || goto fail
+python "%UP%\linux\build\build_network.py" rdna4 --network CC_SILVER_AARDWOLD_OPTIMIZED-ultra --out "%OUT%\dlssnr-amd\int4-ultra\shaders" || goto fail
 
-rem CC_SMALL_FP8_EXPERIMENTAL (LMXXF_NR_FRAME_FLAG_EXPERIMENTAL), ACO's machine code only: the Linux network built with
-rem its changes (its records are in aco\records, by the SPIR-V's hash) and the difference file its weights are made from,
-rem at first use, by MochizukiNrRuntime.dll.
-python "%UP%\linux\build\build_network.py" rdna4 --experimental --out "%OUT%\dlssnr-amd\aco\experimental\shaders" || goto fail
-copy /y "%UP%\linux\data\experimental\dlssnr-small-experimental.delta" "%OUT%\dlssnr-amd\aco\experimental\" >nul || goto fail
-copy /y "%UP%\linux\data\experimental\dlssnr-small-experimental.sha256" "%OUT%\dlssnr-amd\aco\experimental\" >nul || goto fail
+rem CC_SMALL_FP8_OPTIMIZED (LMXXF_NR_FRAME_FLAG_EXPERIMENTAL; CC_SMALL_FP8_EXPERIMENTAL until upstream 0.1.0), ACO's
+rem machine code only, at its Optimized layers level (MochizukiSmallOptimizedLayers): Quality the Linux network built
+rem with its changes in aco\small-optimized\shaders (its records are in aco\records, by the SPIR-V's hash) beside the
+rem difference file its weights are made from and their hash, Performance in aco\small-optimized-performance\shaders,
+rem Ultra Performance in aco\small-optimized-ultra\ (its network, whose int4 records are in aco\int4\records, the ViT's
+rem int4 tables vit\ and vit-sink\, settings.txt and the hashes of the int4 weights made from them). Kept under aco\ so
+rem the installer's archive takes them as it takes aco\optimized. MochizukiNrRuntime.dll makes the weights at first use.
+if exist "%OUT%\dlssnr-amd\aco\experimental" rmdir /s /q "%OUT%\dlssnr-amd\aco\experimental"
+python "%UP%\linux\build\build_network.py" rdna4 --network CC_SMALL_FP8_OPTIMIZED --out "%OUT%\dlssnr-amd\aco\small-optimized\shaders" || goto fail
+copy /y "%UP%\linux\data\CC_SMALL_FP8_OPTIMIZED\CC_SMALL_FP8_OPTIMIZED.delta" "%OUT%\dlssnr-amd\aco\small-optimized\" >nul || goto fail
+copy /y "%UP%\linux\data\CC_SMALL_FP8_OPTIMIZED\CC_SMALL_FP8_OPTIMIZED.bin.sha256" "%OUT%\dlssnr-amd\aco\small-optimized\" >nul || goto fail
+python "%UP%\linux\build\build_network.py" rdna4 --network CC_SMALL_FP8_OPTIMIZED-performance --out "%OUT%\dlssnr-amd\aco\small-optimized-performance\shaders" || goto fail
+if exist "%OUT%\dlssnr-amd\aco\small-optimized-ultra" rmdir /s /q "%OUT%\dlssnr-amd\aco\small-optimized-ultra"
+xcopy /e /i /q /y "%UP%\linux\data\CC_SMALL_FP8_OPTIMIZED-ultra\rdna4" "%OUT%\dlssnr-amd\aco\small-optimized-ultra" >nul || goto fail
+python "%UP%\linux\build\build_network.py" rdna4 --network CC_SMALL_FP8_OPTIMIZED-ultra --out "%OUT%\dlssnr-amd\aco\small-optimized-ultra\shaders" || goto fail
 
-rem Upstream's install-time int4 weights generator, for tests: dlssnr-int4-weights.exe <dlssnr-optimized.nrb> <int4-ultra>
-rem <out> writes what the DLL makes in aco-cache\dlssnr-optimized-int4.nrb.
+rem Upstream's install-time int4 weights generator, for tests: dlssnr-int4-weights.exe --network <codename> [--sink]
+rem <its FP8 pack> <its int4 folder> <out> writes what the DLL makes in aco-cache.
 cl %CFLAGS% %NR_DEFINES% %INCLUDES% /c "%UP%\windows\src\tools\nr_int4_weights.cpp" /Fo"%OBJ%\nr_int4_weights.obj" || goto fail
 link /nologo /OUT:"%OBJ%\dlssnr-int4-weights.exe" "%OBJ%\nr_int4_weights.obj" "%OBJ%\nr_native_plan.obj" "%VULKAN_SDK%\Lib\vulkan-1.lib" || goto fail
 

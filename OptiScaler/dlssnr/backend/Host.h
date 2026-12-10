@@ -27,5 +27,8 @@ class Host
     // The runtime's own status line (network time, build state), or empty when the host has none.
     virtual std::string RuntimeStatus() const { return {}; }
     virtual bool GraphicsRestartNeeded(UINT activePasses) const = 0;
+    // [DlssNr] ReserveAtStart: build what a width x height frame of `format` needs before the first one comes. True
+    // when it is built or building; false when refused or not offered (the first frame then starts NR as before).
+    virtual bool Reserve(UINT width, UINT height, DXGI_FORMAT format) { return false; }
 };
 } // namespace DlssNr::Backend

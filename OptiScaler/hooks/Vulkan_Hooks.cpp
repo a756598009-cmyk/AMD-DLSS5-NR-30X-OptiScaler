@@ -25,11 +25,15 @@
 #include <vulkan/vulkan.h>
 
 #include <unordered_map>
+#include <shared_mutex>
 
 #include <dlssnr/DlssNr_VkExtensions.h>
 #include <dlssnr/amd/VulkanPresentExperimental.h>
 #include <dlssnr/amd/AmdBridge.h>
 #include <upscalers/opennr_rr/OpenNrRrFeature_Vk.h>
+#include <framegen/openfg/OpenFG_Bridge.h>
+#include <framegen/openfg/OpenFG_VkMulti.h>
+#include <framegen/openfg/OpenFG_VkNative.h>
 
 #include <detours/detours.h>
 #include <misc/IdentifyGpu.h>
@@ -51,6 +55,8 @@ static uint32_t _nrGraphicsFamily = UINT32_MAX;
 
 static std::mutex _vkApiVersionMutex;
 static std::unordered_map<VkInstance, uint32_t> _instanceApiVersions;
+// what the driver was given, after the FG raise: OpenFG's kernels need a 1.3 instance in fact, not only asked for
+static std::unordered_map<VkInstance, uint32_t> _instanceDriverApiVersions;
 static std::unordered_map<VkPhysicalDevice, VkInstance> _physicalDeviceInstances;
 
 static std::mutex _surfaceWindowsMutex;
@@ -94,6 +100,48 @@ struct ScopedFGCall
     ~ScopedFGCall() { _inFGCall = false; }
 };
 
+// A game asking for every queue lends its highest ones to the FG output (IFGFeature_Vk::PrepareDevice): it gets one of
+// its own under those indices, the calls on such a queue are serialised as it may use them from different threads
+static PFN_vkGetDeviceQueue o_GetDeviceQueue = nullptr;
+static PFN_vkGetDeviceQueue2 o_GetDeviceQueue2 = nullptr;
+static PFN_vkQueueSubmit o_QueueSubmit = nullptr;
+static PFN_vkQueueSubmit2 o_QueueSubmit2 = nullptr;
+static PFN_vkQueueSubmit2 o_QueueSubmit2KHR = nullptr;
+static PFN_vkQueueBindSparse o_QueueBindSparse = nullptr;
+static PFN_vkQueueWaitIdle o_QueueWaitIdle = nullptr;
+
+static std::atomic<bool> _queuesShared { false };
+static std::shared_mutex _sharedQueuesMutex;
+// never erased: a lock may be held while another device is made
+static std::unordered_map<VkQueue, std::unique_ptr<std::recursive_mutex>> _sharedQueues;
+
+struct SharedQueueLock
+{
+    std::recursive_mutex* mutex = nullptr;
+
+    explicit SharedQueueLock(VkQueue queue)
+    {
+        if (!_queuesShared.load(std::memory_order_acquire))
+            return;
+
+        {
+            std::shared_lock lock(_sharedQueuesMutex);
+
+            if (auto it = _sharedQueues.find(queue); it != _sharedQueues.end())
+                mutex = it->second.get();
+        }
+
+        if (mutex != nullptr)
+            mutex->lock();
+    }
+
+    ~SharedQueueLock()
+    {
+        if (mutex != nullptr)
+            mutex->unlock();
+    }
+};
+
 // FFX's and Streamline's swapchains call the driver through these hooks, those go straight to it.
 // Streamline's DLSSG also presents the generated frames from its own thread.
 static bool FromFGOutput(void* returnAddress)
@@ -109,6 +157,20 @@ static bool FromFGOutput(void* returnAddress)
 static VkResult FGOutputQueuePresent(VkQueue queue, const VkPresentInfoKHR* pPresentInfo)
 {
     MenuCommon::FGOutputPresent();
+
+    // OpenFG 3X+ in Vulkan: its extra generated frames go between FFX's generated and real presents
+    if (OpenFG::VkMultiReady())
+    {
+        uint32_t extras = 0;
+        const VkResult result = OpenFG::VkMultiPresent(queue, pPresentInfo, o_QueuePresentKHR, o_AcquireNextImageKHR,
+                                                       o_GetSwapchainImagesKHR, extras);
+
+        for (uint32_t i = 0; i < extras; i++)
+            MenuCommon::FGOutputPresent();
+
+        return result;
+    }
+
     return o_QueuePresentKHR(queue, pPresentInfo);
 }
 
@@ -316,6 +378,145 @@ static void HookDevice(VkDevice InDevice)
     }
 }
 
+static bool GameQueueIndex(VkDevice device, uint32_t family, uint32_t& index)
+{
+    auto fg = State::Instance().currentVkFG;
+    const uint32_t asked = index;
+
+    if (_inFGCall || fg == nullptr || !fg->GameQueueIndex(device, family, index))
+        return false;
+
+    LOG_INFO("vkGetDeviceQueue family: {}, index: {} went to FG, the game gets its index {}", family, asked, index);
+    return true;
+}
+
+static void hkvkGetDeviceQueue(VkDevice device, uint32_t queueFamilyIndex, uint32_t queueIndex, VkQueue* pQueue)
+{
+    GameQueueIndex(device, queueFamilyIndex, queueIndex);
+    o_GetDeviceQueue(device, queueFamilyIndex, queueIndex, pQueue);
+}
+
+static void hkvkGetDeviceQueue2(VkDevice device, const VkDeviceQueueInfo2* pQueueInfo, VkQueue* pQueue)
+{
+    if (pQueueInfo != nullptr && pQueueInfo->flags == 0)
+    {
+        VkDeviceQueueInfo2 info = *pQueueInfo;
+
+        if (GameQueueIndex(device, info.queueFamilyIndex, info.queueIndex))
+        {
+            o_GetDeviceQueue2(device, &info, pQueue);
+            return;
+        }
+    }
+
+    o_GetDeviceQueue2(device, pQueueInfo, pQueue);
+}
+
+static VkResult hkvkQueueSubmit(VkQueue queue, uint32_t submitCount, const VkSubmitInfo* pSubmits, VkFence fence)
+{
+    SharedQueueLock lock(queue);
+    return o_QueueSubmit(queue, submitCount, pSubmits, fence);
+}
+
+static VkResult hkvkQueueSubmit2(VkQueue queue, uint32_t submitCount, const VkSubmitInfo2* pSubmits, VkFence fence)
+{
+    SharedQueueLock lock(queue);
+    return o_QueueSubmit2(queue, submitCount, pSubmits, fence);
+}
+
+static VkResult hkvkQueueSubmit2KHR(VkQueue queue, uint32_t submitCount, const VkSubmitInfo2* pSubmits, VkFence fence)
+{
+    SharedQueueLock lock(queue);
+    return o_QueueSubmit2KHR(queue, submitCount, pSubmits, fence);
+}
+
+static VkResult hkvkQueueBindSparse(VkQueue queue, uint32_t bindInfoCount, const VkBindSparseInfo* pBindInfo,
+                                    VkFence fence)
+{
+    SharedQueueLock lock(queue);
+    return o_QueueBindSparse(queue, bindInfoCount, pBindInfo, fence);
+}
+
+static VkResult hkvkQueueWaitIdle(VkQueue queue)
+{
+    SharedQueueLock lock(queue);
+    return o_QueueWaitIdle(queue);
+}
+
+// After the output got its queues: the driver's functions, whoever calls them (vulkan-1's exports lead there too)
+static void ShareGameQueues(VkDevice device, IFGFeature_Vk* fg)
+{
+    const auto shared = fg->SharedGameQueues();
+
+    if (shared.empty() || o_vkGetDeviceProcAddr == nullptr)
+        return;
+
+    {
+        std::unique_lock lock(_sharedQueuesMutex);
+
+        for (auto [family, index] : shared)
+        {
+            VkQueue queue = VK_NULL_HANDLE;
+            vkGetDeviceQueue(device, family, index, &queue);
+
+            if (queue != VK_NULL_HANDLE && !_sharedQueues.contains(queue))
+                _sharedQueues.emplace(queue, std::make_unique<std::recursive_mutex>());
+
+            LOG_INFO("Game queue family: {}, index: {} stands in for the ones FG took, its calls are serialised", family,
+                     index);
+        }
+    }
+
+    _queuesShared = true;
+
+    if (o_GetDeviceQueue != nullptr)
+        return;
+
+    auto get = [&](const char* name) { return (PVOID) o_vkGetDeviceProcAddr(device, name); };
+
+    o_GetDeviceQueue = (PFN_vkGetDeviceQueue) get("vkGetDeviceQueue");
+    o_GetDeviceQueue2 = (PFN_vkGetDeviceQueue2) get("vkGetDeviceQueue2");
+    o_QueueSubmit = (PFN_vkQueueSubmit) get("vkQueueSubmit");
+    o_QueueSubmit2 = (PFN_vkQueueSubmit2) get("vkQueueSubmit2");
+    o_QueueSubmit2KHR = (PFN_vkQueueSubmit2) get("vkQueueSubmit2KHR");
+    o_QueueBindSparse = (PFN_vkQueueBindSparse) get("vkQueueBindSparse");
+    o_QueueWaitIdle = (PFN_vkQueueWaitIdle) get("vkQueueWaitIdle");
+
+    // one detour per function
+    if (o_QueueSubmit2KHR == o_QueueSubmit2)
+        o_QueueSubmit2KHR = nullptr;
+
+    DetourTransactionBegin();
+    DetourUpdateThread(GetCurrentThread());
+
+    auto attach = [](auto& original, auto hook)
+    {
+        if (original != nullptr)
+            DetourAttach(&(PVOID&) original, hook);
+    };
+
+    attach(o_GetDeviceQueue, hkvkGetDeviceQueue);
+    attach(o_GetDeviceQueue2, hkvkGetDeviceQueue2);
+    attach(o_QueueSubmit, hkvkQueueSubmit);
+    attach(o_QueueSubmit2, hkvkQueueSubmit2);
+    attach(o_QueueSubmit2KHR, hkvkQueueSubmit2KHR);
+    attach(o_QueueBindSparse, hkvkQueueBindSparse);
+    attach(o_QueueWaitIdle, hkvkQueueWaitIdle);
+
+    if (auto error = DetourTransactionCommit(); error != NO_ERROR)
+    {
+        LOG_ERROR("Can't hook the queue functions, error: {:X}", error);
+        _queuesShared = false;
+        o_GetDeviceQueue = nullptr;
+        o_GetDeviceQueue2 = nullptr;
+        o_QueueSubmit = nullptr;
+        o_QueueSubmit2 = nullptr;
+        o_QueueSubmit2KHR = nullptr;
+        o_QueueBindSparse = nullptr;
+        o_QueueWaitIdle = nullptr;
+    }
+}
+
 // Created with the device as the output's queues have to be added to it
 static IFGFeature_Vk* CreateFGFeature()
 {
@@ -325,6 +526,12 @@ static IFGFeature_Vk* CreateFGFeature()
 
     if (state.currentVkFG != nullptr || !supportedInput)
         return state.currentVkFG;
+
+    // OpenFG on the final image presents in a D3D12 window of its own; the game's swapchain stays the game's. The
+    // native route ([FrameGen] OpenFGVulkanNative) takes it instead.
+    if (state.openFgActive && Config::Instance()->OpenFGVulkanFinalImage.value_or_default() &&
+        Config::Instance()->DlssNrPresent.value_or_default() && !OpenFG::VkNative())
+        return nullptr;
 
     if (state.activeFgOutput == FGOutput::FSRFG)
     {
@@ -445,6 +652,7 @@ static void UntrackInstance(VkInstance instance)
 {
     std::scoped_lock lock(_vkApiVersionMutex);
     _instanceApiVersions.erase(instance);
+    _instanceDriverApiVersions.erase(instance);
 
     for (auto it = _physicalDeviceInstances.begin(); it != _physicalDeviceInstances.end();)
     {
@@ -555,12 +763,15 @@ static VkResult hkvkCreateInstance(const VkInstanceCreateInfo* pCreateInfo, cons
         if (localCreateInfo.pApplicationInfo != nullptr)
             appInfo = *localCreateInfo.pApplicationInfo;
 
-        if (appInfo.apiVersion < VK_API_VERSION_1_2)
-        {
-            LOG_INFO("Raising the API version from {}.{} to 1.2 for FG", VK_API_VERSION_MAJOR(appInfo.apiVersion),
-                     VK_API_VERSION_MINOR(appInfo.apiVersion));
+        // OpenFG's kernels ([FrameGen] OpenFGVulkan) are SPIR-V 1.6: a Vulkan 1.3 device
+        const uint32_t fgApiVersion = OpenFG::VkWanted() ? VK_API_VERSION_1_3 : VK_API_VERSION_1_2;
 
-            appInfo.apiVersion = VK_API_VERSION_1_2;
+        if (appInfo.apiVersion < fgApiVersion)
+        {
+            LOG_INFO("Raising the API version from {}.{} to 1.{} for FG", VK_API_VERSION_MAJOR(appInfo.apiVersion),
+                     VK_API_VERSION_MINOR(appInfo.apiVersion), VK_API_VERSION_MINOR(fgApiVersion));
+
+            appInfo.apiVersion = fgApiVersion;
             localCreateInfo.pApplicationInfo = &appInfo;
         }
     }
@@ -577,6 +788,10 @@ static VkResult hkvkCreateInstance(const VkInstanceCreateInfo* pCreateInfo, cons
         {
             std::scoped_lock lock(_vkApiVersionMutex);
             _instanceApiVersions[*pInstance] = requestedApiVersion;
+            _instanceDriverApiVersions[*pInstance] =
+                localCreateInfo.pApplicationInfo != nullptr && localCreateInfo.pApplicationInfo->apiVersion != 0
+                    ? localCreateInfo.pApplicationInfo->apiVersion
+                    : VK_API_VERSION_1_0;
         }
 
         State::Instance().VulkanInstance = *pInstance;
@@ -763,6 +978,31 @@ static VkResult hkvkCreateDevice(VkPhysicalDevice physicalDevice, const VkDevice
 
         timelineSemaphoresEnabled = TimelineSemaphoresEnabled(&localCreateInfo);
 
+        // OpenFG in a Vulkan game ([FrameGen] OpenFGVulkan, FSR FG swapchain): its kernels run on this device too, their
+        // extension and features go in first (OpenRR's on top). Refused: made again without, FSR FG as before.
+        VkDeviceCreateInfo openFgInfo {};
+        void* openFgSetup = nullptr;
+        const VkDeviceCreateInfo* createInfo = &localCreateInfo;
+        if (fg != nullptr && OpenFG::VkWanted())
+        {
+            // the version the driver got for this instance (raised above unless that create was skipped); untracked:
+            // unknown, refused
+            uint32_t driverApiVersion = 0;
+            {
+                std::scoped_lock lock(_vkApiVersionMutex);
+                if (auto it = _instanceDriverApiVersions.find(physicalDeviceInstance);
+                    it != _instanceDriverApiVersions.end())
+                    driverApiVersion = it->second;
+            }
+
+            LOG_INFO("OpenFG Vulkan: instance API version {}.{} (the game asked for {}.{})",
+                     VK_API_VERSION_MAJOR(driverApiVersion), VK_API_VERSION_MINOR(driverApiVersion),
+                     VK_API_VERSION_MAJOR(requestedApiVersion), VK_API_VERSION_MINOR(requestedApiVersion));
+
+            if (OpenFG::PrepareVkDevice(physicalDevice, driverApiVersion, &localCreateInfo, &openFgInfo, &openFgSetup))
+                createInfo = &openFgInfo;
+        }
+
         // OpenRR in a Vulkan game: the runtime's kernels run on this device, so what they need goes in now (the
         // runtime names it: extensions, features, one queue of its own). A device that refuses it is made again
         // without, and Ray Reconstruction then stays with the other providers.
@@ -771,7 +1011,7 @@ static VkResult hkvkCreateDevice(VkPhysicalDevice physicalDevice, const VkDevice
         if (Config::Instance()->OpenNrRrEnabled.value_or_default() && !State::Instance().vulkanSkipHooks &&
             !State::Instance().creatingD3DDevice && !IsDxgiBackedCaller(_ReturnAddress()) &&
             IdentifyGpu::getPrimaryGpu().vendorId == VendorId::AMD &&
-            OpenNrRr::PrepareVkDevice(physicalDevice, &localCreateInfo, &openRrInfo, &openRrSetup))
+            OpenNrRr::PrepareVkDevice(physicalDevice, createInfo, &openRrInfo, &openRrSetup))
         {
             result = o_vkCreateDevice(physicalDevice, &openRrInfo, pAllocator, pDevice);
             OpenNrRr::FinishVkDevice(openRrSetup, physicalDevice, result == VK_SUCCESS ? *pDevice : VK_NULL_HANDLE,
@@ -781,12 +1021,24 @@ static VkResult hkvkCreateDevice(VkPhysicalDevice physicalDevice, const VkDevice
             {
                 LOG_WARN("OpenRR Vulkan: vkCreateDevice with the runtime's additions returned {}, again without them",
                          (int) result);
-                result = o_vkCreateDevice(physicalDevice, &localCreateInfo, pAllocator, pDevice);
+                result = o_vkCreateDevice(physicalDevice, createInfo, pAllocator, pDevice);
             }
         }
         else
         {
-            result = o_vkCreateDevice(physicalDevice, &localCreateInfo, pAllocator, pDevice);
+            result = o_vkCreateDevice(physicalDevice, createInfo, pAllocator, pDevice);
+        }
+
+        if (openFgSetup != nullptr)
+        {
+            OpenFG::FinishVkDevice(openFgSetup, result == VK_SUCCESS ? *pDevice : VK_NULL_HANDLE);
+
+            if (result != VK_SUCCESS)
+            {
+                LOG_WARN("OpenFG Vulkan: vkCreateDevice with the runtime's additions returned {}, again without them",
+                         (int) result);
+                result = o_vkCreateDevice(physicalDevice, &localCreateInfo, pAllocator, pDevice);
+            }
         }
     }
 
@@ -795,7 +1047,12 @@ static VkResult hkvkCreateDevice(VkPhysicalDevice physicalDevice, const VkDevice
 
     if (result == VK_SUCCESS && fg != nullptr)
     {
-        fg->OnDeviceCreated(*pDevice);
+        {
+            ScopedFGCall fgCall {};
+            fg->OnDeviceCreated(*pDevice);
+        }
+
+        ShareGameQueues(*pDevice, fg);
         HookDevice(*pDevice);
         Hudfix_Vk::HookDevice(*pDevice);
     }
@@ -839,6 +1096,8 @@ static VkResult hkvkCreateDevice(VkPhysicalDevice physicalDevice, const VkDevice
             _device = *pDevice;
             LOG_DEBUG("_device captured: {0:X}", (UINT64) _device);
             HookDevice(_device);
+            // the queues as made, FG's included
+            ScopedFGCall fgCall {};
             MenuOverlayVk::DeviceCreated(_device, &localCreateInfo);
         }
 
@@ -909,6 +1168,7 @@ static VkResult hkvkCreateDevice(VkPhysicalDevice physicalDevice, const VkDevice
 VALIDATE_HOOK(hkvkQueuePresentKHR, PFN_vkQueuePresentKHR)
 static VkResult hkvkQueuePresentKHR(VkQueue queue, const VkPresentInfoKHR* pPresentInfo)
 {
+    SharedQueueLock sharedQueue(queue);
     auto fg = State::Instance().currentVkFG;
 
     // FFX presents the real swapchain from its own queue
@@ -959,6 +1219,10 @@ static VkResult hkvkQueuePresentKHR(VkQueue queue, const VkPresentInfoKHR* pPres
 
     VkPresentInfoKHR localPresentInfo {};
     memcpy(&localPresentInfo, pPresentInfo, sizeof(VkPresentInfoKHR));
+
+    // the guides are made from the game's image, before final-image NR changes it
+    if (!dxgiBacked)
+        OpenFG::VkNativeFeed(queue, localPresentInfo);
 
     if (!AmdVkPresent::Process(queue, localPresentInfo))
         return VK_ERROR_DEVICE_LOST;
@@ -1124,8 +1388,21 @@ static VkResult hkvkCreateSwapchainKHR(VkDevice device, const VkSwapchainCreateI
         if (auto fg = State::Instance().currentVkFG;
             fg != nullptr && pCreateInfo != nullptr && !dxgiBacked && !State::Instance().vulkanSkipHooks)
         {
+            const bool fgOld = fg->OwnsSwapchain(pCreateInfo->oldSwapchain);
             ScopedFGCall fgCall {};
             fgSwapchain = fg->CreateSwapchain(device, pCreateInfo, pAllocator, pSwapchain);
+
+            // Refused after FFX let its swapchain go: its handle means nothing to the driver
+            if (!fgSwapchain && fgOld)
+            {
+                if (pCreateInfo != &localCreateInfo)
+                {
+                    localCreateInfo = *pCreateInfo;
+                    pCreateInfo = &localCreateInfo;
+                }
+
+                localCreateInfo.oldSwapchain = VK_NULL_HANDLE;
+            }
         }
 
         if (!fgSwapchain)
@@ -1236,6 +1513,21 @@ static VkResult hkvkGetSwapchainImagesKHR(VkDevice device, VkSwapchainKHR swapch
         fg != nullptr && fg->OwnsSwapchain(swapchain) && !FromFGOutput(_ReturnAddress()))
     {
         ScopedFGCall fgCall {};
+
+        // A count above the swapchain's is legal, Streamline's proxy swapchain then
+        // leaves null images in the array and the game's vkCreateImageView crashes the driver
+        if (pSwapchainImages != nullptr && pSwapchainImageCount != nullptr)
+        {
+            uint32_t available = 0;
+
+            if (fg->GetSwapchainImages(device, swapchain, &available, nullptr) == VK_SUCCESS &&
+                *pSwapchainImageCount > available)
+            {
+                LOG_DEBUG("Clamping the requested swapchain image count {} to {}", *pSwapchainImageCount, available);
+                *pSwapchainImageCount = available;
+            }
+        }
+
         auto result = fg->GetSwapchainImages(device, swapchain, pSwapchainImageCount, pSwapchainImages);
 
         if (result == VK_SUCCESS && pSwapchainImages != nullptr)
@@ -1633,6 +1925,7 @@ void VulkanHooks::Hook(HMODULE vulkan1)
 
         std::scoped_lock lock(_vkApiVersionMutex);
         _instanceApiVersions.clear();
+        _instanceDriverApiVersions.clear();
         _physicalDeviceInstances.clear();
     }
 }
@@ -1722,6 +2015,7 @@ void VulkanHooks::Unhook()
 
         std::scoped_lock lock(_vkApiVersionMutex);
         _instanceApiVersions.clear();
+        _instanceDriverApiVersions.clear();
         _physicalDeviceInstances.clear();
     }
 }

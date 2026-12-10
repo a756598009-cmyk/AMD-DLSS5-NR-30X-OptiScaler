@@ -61,6 +61,7 @@ struct GpuInformation
     bool d3d12IsVkd3dProton = false; // D3D12 device creation goes through vkd3d-proton
     bool softwareAdapter = false;
     std::filesystem::path driverStore {};
+    VkDriverId vkDriverId {}; // Only read under Wine, from the Vulkan device behind DXVK's adapter, 0 when unknown
 
     // AMD
     bool fsr4ForcedSupport = false;
@@ -107,5 +108,8 @@ class IdentifyGpu
     static void updateInt8Support(bool sdkSupportsInt8, bool driverSupportsInt8);
 
     static bool queryAmdAsicInfo(LUID luid, uint32_t vendorId, uint32_t deviceId, uint32_t& family, uint32_t& revision);
+    // Under Wine: the cached vendor of the adapter, which IdentifyGpu took from the Vulkan driver, past a spoofed DXGI
+    static bool isAmdAdapter(LUID luid);
+
     static FSR4Support getFsr4ModelForAsic(uint32_t family, uint32_t revision, uint32_t deviceId, bool asicInfoValid);
 };

@@ -20,6 +20,90 @@ static std::optional<device_info::CardInfo> GetAmdCardInfo(const GpuInformation&
     return device_info::GetCardInfo({ gpuInfo.vendorId, gpuInfo.deviceId, device_info::kRevisionIdAny });
 }
 
+// Under Wine the DXGI vendor can come spoofed (dxvk.conf, a game's own setting, a launcher), and Vulkan's vendorID
+// with it. The driver id is the Mesa or AMD driver itself: an AMD driver makes the card AMD whatever the IDs say.
+static bool IsAmdVkDriver(VkDriverId id)
+{
+    return id == VK_DRIVER_ID_MESA_RADV || id == VK_DRIVER_ID_AMD_PROPRIETARY || id == VK_DRIVER_ID_AMD_OPEN_SOURCE;
+}
+
+static void WineVulkanIdentity(GpuInformation& gpuInfo, VkInstance instance, PFN_vkGetInstanceProcAddr gipa,
+                               VkPhysicalDevice physical)
+{
+    PFN_vkGetPhysicalDeviceProperties2 getProps2 = nullptr;
+
+    if (gipa && instance)
+        getProps2 = (PFN_vkGetPhysicalDeviceProperties2) gipa(instance, "vkGetPhysicalDeviceProperties2");
+
+    if (!getProps2)
+    {
+        HMODULE vulkan = GetModuleHandleA("vulkan-1.dll");
+        getProps2 = vulkan ? (PFN_vkGetPhysicalDeviceProperties2) KernelBaseProxy::GetProcAddress_()(
+                                 vulkan, "vkGetPhysicalDeviceProperties2")
+                           : nullptr;
+    }
+
+    if (!getProps2)
+    {
+        LOG_WARN("Wine: no vkGetPhysicalDeviceProperties2, the GPU stays as DXGI reports it");
+        return;
+    }
+
+    VkPhysicalDeviceDriverProperties driver { VK_STRUCTURE_TYPE_PHYSICAL_DEVICE_DRIVER_PROPERTIES };
+    VkPhysicalDeviceProperties2 props { VK_STRUCTURE_TYPE_PHYSICAL_DEVICE_PROPERTIES_2, &driver };
+    getProps2(physical, &props);
+
+    gpuInfo.vkDriverId = driver.driverID;
+
+    LOG_INFO("Wine: Vulkan device {} vendorId {:04X} deviceId {:04X}, driver {} ({}, id {})",
+             props.properties.deviceName, props.properties.vendorID, props.properties.deviceID, driver.driverName,
+             driver.driverInfo, (uint32_t) driver.driverID);
+
+    if (!IsAmdVkDriver(driver.driverID) || gpuInfo.vendorId == VendorId::AMD)
+        return;
+
+    LOG_WARN("Wine: vendorId {:04X} on an AMD Vulkan driver ({}), treating {} as AMD", (uint32_t) gpuInfo.vendorId,
+             driver.driverName, props.properties.deviceName);
+
+    gpuInfo.vendorId = VendorId::AMD;
+    gpuInfo.name = props.properties.deviceName;
+
+    // A spoofed vendor usually brings a spoofed device id; the Vulkan one only counts when its vendor is AMD's
+    if (props.properties.vendorID == VendorId::AMD)
+        gpuInfo.deviceId = props.properties.deviceID;
+}
+
+// RADV names the chip in the device name, "AMD Radeon RX 7900 XTX (RADV NAVI31)" or "... (RADV GFX1201)". Used under
+// Wine when device_info doesn't know the device id (a spoofed or a new one).
+static device_info::HwGeneration RadvGeneration(const std::string& name)
+{
+    using device_info::HwGeneration;
+
+    auto pos = name.find("RADV ");
+    if (pos == std::string::npos)
+        return HwGeneration::kUndefinedGeneration;
+
+    const std::string chip = name.substr(pos + 5);
+    auto has = [&](const char* prefix) { return chip.starts_with(prefix); };
+
+    HwGeneration gen = HwGeneration::kUndefinedGeneration;
+
+    if (has("GFX12"))
+        gen = HwGeneration::kGfx12;
+    else if (has("GFX115") || has("STRIX"))
+        gen = HwGeneration::kGfx11_5;
+    else if (has("GFX11") || has("NAVI3") || has("PHOENIX") || has("HAWK"))
+        gen = HwGeneration::kGfx11;
+    else if (has("GFX103") || has("NAVI2") || has("VANGOGH") || has("REMBRANDT") || has("RAPHAEL") ||
+             has("MENDOCINO"))
+        gen = HwGeneration::kGfx10_3;
+    else if (has("GFX101") || has("NAVI1"))
+        gen = HwGeneration::kGfx10;
+
+    LOG_INFO("Wine: generation {} from the RADV name ({})", magic_enum::enum_name(gen), name);
+    return gen;
+}
+
 std::vector<GpuInformation> IdentifyGpu::checkGpuInfo()
 {
     auto localCachedInfo = std::vector<GpuInformation> {};
@@ -63,7 +147,20 @@ std::vector<GpuInformation> IdentifyGpu::checkGpuInfo()
 
         result = adapter->GetDesc1(&adapterDesc);
 
-        if (result == S_OK)
+        // DXGI can list one GPU twice (seen with a per-app GPU preference), and the EnumAdapters hooks hand this
+        // list to the game: a repeated adapter crashed Mass Effect LE
+        const bool repeated =
+            result == S_OK &&
+            std::ranges::any_of(localCachedInfo, [&](const GpuInformation& gpu)
+                                { return gpu.luid.LowPart == adapterDesc.AdapterLuid.LowPart &&
+                                         gpu.luid.HighPart == adapterDesc.AdapterLuid.HighPart; });
+
+        if (repeated)
+        {
+            LOG_INFO("Adapter {} repeats an earlier one, skipped: {}", adapterIndex,
+                     wstring_to_string(adapterDesc.Description));
+        }
+        else if (result == S_OK)
         {
             GpuInformation gpuInfo;
             gpuInfo.luid = adapterDesc.AdapterLuid;
@@ -123,6 +220,9 @@ std::vector<GpuInformation> IdentifyGpu::checkGpuInfo()
                                 gpuInfo.name = props.deviceName;
                             }
                         }
+
+                        if (Util::IsWine())
+                            WineVulkanIdentity(gpuInfo, vkInst, vkGetInstanceProcAddr, vkPhysDev);
                     }
                 }
             }
@@ -136,6 +236,9 @@ std::vector<GpuInformation> IdentifyGpu::checkGpuInfo()
 
                 if (cardInfo.has_value())
                     gpuInfo.amdHwGeneration = cardInfo.value().generation;
+
+                if (!cardInfo.has_value() && Util::IsWine())
+                    gpuInfo.amdHwGeneration = RadvGeneration(gpuInfo.name);
 
                 auto asicInfoValid = queryAmdAsicInfo(gpuInfo.luid, gpuInfo.vendorId, gpuInfo.deviceId,
                                                       gpuInfo.amdAsicFamily, gpuInfo.amdAsicRevision);
@@ -669,6 +772,10 @@ void IdentifyGpu::updateD3d12Capabilities(D3d12Proxy::PFN_D3D12CreateDevice o_D3
         gpus += std::format("{}    dxgi is dxvk: {}, d3d12 is vkd3d-proton: {}\n", indent, gpu.dxgiIsDxvk,
                             gpu.d3d12IsVkd3dProton);
         gpus += std::format("{}    Upscaler support - fsr4: {}, dlss: {}\n", indent, fsr4Support, gpu.dlssCapable);
+
+        if (Util::IsWine())
+            gpus += std::format("{}    Wine: Vulkan driver id {}, generation {}\n", indent, (uint32_t) gpu.vkDriverId,
+                                magic_enum::enum_name(gpu.amdHwGeneration));
     }
 
     spdlog::info(gpus);
@@ -823,6 +930,17 @@ bool IdentifyGpu::queryAmdAsicInfo(LUID luid, uint32_t vendorId, uint32_t device
     closeAdapter(&closeData);
 
     return family != 0;
+}
+
+bool IdentifyGpu::isAmdAdapter(LUID luid)
+{
+    for (const auto& gpu : getAllGpus())
+    {
+        if (IsEqualLUID(gpu.luid, luid))
+            return gpu.vendorId == VendorId::AMD;
+    }
+
+    return false;
 }
 
 FSR4Support IdentifyGpu::getFsr4ModelForAsic(uint32_t family, uint32_t revision, uint32_t deviceId, bool asicInfoValid)

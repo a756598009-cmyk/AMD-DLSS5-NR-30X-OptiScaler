@@ -70,6 +70,25 @@ HMODULE LoadDriverDll(const wchar_t* name)
         }
     }
 
+    // Wine has no driver store: Proton's PROTON_FSR4_UPGRADE (or a copy by hand) puts the dll in the prefix's system32
+    if (wchar_t system[MAX_PATH]; Util::IsWine() && GetSystemDirectoryW(system, MAX_PATH) != 0)
+    {
+        auto dllPath = std::filesystem::path(system) / name;
+
+        if (std::filesystem::exists(dllPath))
+        {
+            module = NtdllProxy::LoadLibraryExW_Ldr(dllPath.c_str(), NULL, 0);
+
+            if (module != nullptr)
+            {
+                LOG_INFO(L"Wine: {} loaded from {}", name, dllPath.wstring());
+                return module;
+            }
+        }
+
+        LOG_WARN(L"Wine: no {} beside OptiScaler or in {} (PROTON_FSR4_UPGRADE=1 puts it there)", name, system);
+    }
+
     LOG_WARN(L"Failed to load {}", name);
     return nullptr;
 }

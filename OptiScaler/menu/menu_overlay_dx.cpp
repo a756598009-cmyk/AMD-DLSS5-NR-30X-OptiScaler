@@ -54,6 +54,9 @@ static ID3D12Fence* g_menuFence = nullptr;
 static HANDLE g_menuFenceEvent = nullptr;
 static UINT64 g_menuFenceValue = 0;
 static UINT64 g_allocatorFenceValues[NUM_BACK_BUFFERS] = {};
+// Allocators are used in draw order, not per back buffer. Keyed to the back buffer index the CPU would wait for the
+// menu draw only BufferCount presents back, behind whatever else is queued on the present queue
+static UINT g_menuSlot = 0;
 
 // current command queue for dx12 swapchain
 static IUnknown* currentSCCommandQueue = nullptr;
@@ -183,6 +186,8 @@ static int GetCorrectDXGIFormat(int eCurrentFormat)
     {
     case DXGI_FORMAT_R8G8B8A8_UNORM_SRGB:
         return DXGI_FORMAT_R8G8B8A8_UNORM;
+    case DXGI_FORMAT_B8G8R8A8_UNORM_SRGB:
+        return DXGI_FORMAT_B8G8R8A8_UNORM;
     }
 
     return eCurrentFormat;
@@ -293,6 +298,7 @@ static void CleanupRenderTargetDx12(bool clearQueue)
 
         g_menuFenceValue = 0;
         memset(g_allocatorFenceValues, 0, sizeof(g_allocatorFenceValues));
+        g_menuSlot = 0;
 
         if (g_pd3dCommandQueue != nullptr)
             g_pd3dCommandQueue = nullptr;
@@ -594,6 +600,7 @@ static void RenderImGui_DX12(IDXGISwapChain* pSwapChainPlain)
         g_menuFence->SetName(L"MenuFence");
         g_menuFenceValue = 0;
         memset(g_allocatorFenceValues, 0, sizeof(g_allocatorFenceValues));
+        g_menuSlot = 0;
 
         DXGI_SWAP_CHAIN_DESC scDesc;
         pSwapChain->GetDesc(&scDesc);
@@ -663,10 +670,10 @@ static void RenderImGui_DX12(IDXGISwapChain* pSwapChainPlain)
                 ImGui::Render();
 
                 const bool blurMenu = blurReady && MenuCommon::BackgroundBlurUsed();
-                ID3D12CommandAllocator* commandAllocator = g_commandAllocators[backBufferIdx];
+                ID3D12CommandAllocator* commandAllocator = g_commandAllocators[g_menuSlot];
 
                 // Previous command list recorded with this allocator might still be executing
-                const UINT64 waitValue = g_allocatorFenceValues[backBufferIdx];
+                const UINT64 waitValue = g_allocatorFenceValues[g_menuSlot];
                 if (g_menuFence != nullptr && g_menuFence->GetCompletedValue() < waitValue)
                 {
                     DWORD waitResult = WAIT_FAILED;
@@ -712,7 +719,8 @@ static void RenderImGui_DX12(IDXGISwapChain* pSwapChainPlain)
                     barrier.Transition.StateAfter = D3D12_RESOURCE_STATE_NON_PIXEL_SHADER_RESOURCE;
                     g_pd3dCommandList->ResourceBarrier(1, &barrier);
 
-                    g_menuBlur->Dispatch(g_pd3dCommandList, g_mainRenderTargetResource[backBufferIdx], backBufferIdx);
+                    // The blur's descriptor slot follows the allocator, it is fenced the same way
+                    g_menuBlur->Dispatch(g_pd3dCommandList, g_mainRenderTargetResource[backBufferIdx], g_menuSlot);
 
                     barrier.Transition.StateBefore = D3D12_RESOURCE_STATE_NON_PIXEL_SHADER_RESOURCE;
                     barrier.Transition.StateAfter = D3D12_RESOURCE_STATE_RENDER_TARGET;
@@ -745,10 +753,13 @@ static void RenderImGui_DX12(IDXGISwapChain* pSwapChainPlain)
                     result = ((ID3D12CommandQueue*) currentSCCommandQueue)->Signal(g_menuFence, ++g_menuFenceValue);
 
                     if (result == S_OK)
-                        g_allocatorFenceValues[backBufferIdx] = g_menuFenceValue;
+                        g_allocatorFenceValues[g_menuSlot] = g_menuFenceValue;
                     else
                         LOG_ERROR("Menu fence Signal: {:X}", (unsigned long) result);
                 }
+
+                // The submitted list still uses this allocator, never reset it on the next draw
+                g_menuSlot = (g_menuSlot + 1) % NUM_BACK_BUFFERS;
             }
         }
         else
@@ -832,6 +843,18 @@ void MenuOverlayDx::Present(IDXGISwapChain* pSwapChain, UINT SyncInterval, UINT 
         if (last > 0 && now - last > _fgLongestGapMs)
             _fgLongestGapMs = now - last;
         _fgOutputPresents++;
+    }
+    // [DlssNr] ReserveAtStart: once, at the game's first native D3D12 Present.
+    static bool reserveTried = false;
+    if (!reserveTried && !_dx10Target && !(Flags & DXGI_PRESENT_TEST) && pDevice &&
+        State::Instance().swapchainInteropApi == SwapchainInteropApi::None)
+    {
+        Microsoft::WRL::ComPtr<ID3D12CommandQueue> queue;
+        if (SUCCEEDED(pDevice->QueryInterface(IID_PPV_ARGS(&queue))))
+        {
+            reserveTried = true;
+            DlssNr::AmdBridge::ReserveAtStart(pSwapChain, queue.Get());
+        }
     }
     // mochizuki's Present placement: on the finished picture of a game whose upscaler runs too.
     const bool mochizukiPresent = DlssNr::Backend::MochizukiPlacementNow() == DlssNr::Backend::MochizukiPlace::Present;
@@ -1026,10 +1049,14 @@ void MenuOverlayDx::FinalImageFrameGen(IDXGISwapChain* fgSwapChain)
     fgSwapChain->GetDesc(&desc);
     // No NR while the window is minimized, as without frame generation; XeFG keeps its guides.
     const bool neural = config.DlssNrEnabled.value_or_default() && !(desc.OutputWindow && IsIconic(desc.OutputWindow));
-    const bool fgEnabled = config.FGEnabled.value_or_default();
-    // XeFG, or the DLSSG output (OptiScaler's own Streamline, which NeuralHub's DLSS-FG serves on AMD).
+    // XeFG, or the DLSSG output (OptiScaler's own Streamline, which NeuralHub's DLSS-FG serves on AMD), or OpenFG on
+    // FSR FG's swapchain ([FrameGen] OpenFGFinalImage, its own switch; FFX and OpenFG pace its presents).
     const bool dlssg = state.activeFgOutput == FGOutput::DLSSG;
-    const bool xefg = (state.activeFgOutput == FGOutput::XeFG || dlssg) && state.activeFgInput == FGInput::Upscaler;
+    const bool openFg = state.activeFgOutput == FGOutput::FSRFG && state.openFgActive &&
+                        config.OpenFGFinalImage.value_or_default() && state.activeFgInput == FGInput::Upscaler;
+    const bool fgEnabled = openFg ? config.OpenFGEnabled.value_or_default() : config.FGEnabled.value_or_default();
+    const bool xefg =
+        ((state.activeFgOutput == FGOutput::XeFG || dlssg) && state.activeFgInput == FGInput::Upscaler) || openFg;
     AmdPresentExperimental::Guides guides;
     bool ready = false;
 
@@ -1094,14 +1121,16 @@ void MenuOverlayDx::FinalImageFrameGen(IDXGISwapChain* fgSwapChain)
 
     // XeFG generates: OptiScaler spaces its presents and the pacing hooks forward, until a quarter second after the
     // last such frame. Streamline paces DLSSG's presents itself.
-    if (!dlssg)
+    if (!dlssg && !openFg)
         SpaceFrameGeneration();
 
     // Optical flow has no camera: an identity view, a nominal projection and pixel motion at output size.
     fg->SetCameraValues(0.1f, 1000.0f, 1.5707963f, float(guides.width) / float(guides.height));
     fg->SetMVScale(1.0f, 1.0f);
     fg->SetJitter(0.0f, 0.0f);
-    fg->SetReset(guides.reset);
+    // OpenFG keeps its history over the optical flow's scene cuts: a reset there cross-faded the next generated frames
+    // (a copy of each edge at half strength), and the cut is seen a frame late. A flash in the game is such a cut.
+    fg->SetReset(guides.reset && !openFg);
     fg->SetInterpolationRect(guides.width, guides.height);
 
     Dx12Resource resource {};

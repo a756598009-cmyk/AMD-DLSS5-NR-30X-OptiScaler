@@ -10,7 +10,9 @@
 #include <Config.h>
 #include <State.h>
 #include <hooks/VulkanwDx12_Hooks.h>
+#include <Util.h>
 #include <misc/DeferredRelease.h>
+#include <misc/IdentifyGpu.h>
 #include <misc/SkipSpoof.h>
 #include <proxies/D3D12_Proxy.h>
 #include <shaders/depth_transfer/DT_Vk.h>
@@ -248,6 +250,9 @@ bool IsAmdAdapter(const LUID& luid)
         factory->Release();
     }
     SkipSpoof::RemoveEntry(skip);
+    // Under Wine DXGI's vendor can be spoofed by DXVK itself; IdentifyGpu took it from the Vulkan driver
+    if (!amd && Util::IsWine())
+        amd = IdentifyGpu::isAmdAdapter(luid);
     return amd;
 }
 

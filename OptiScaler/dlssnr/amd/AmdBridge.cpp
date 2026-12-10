@@ -3,6 +3,7 @@
 #include "AwaitingListTracker.h"
 #include "../submission/SubmissionTls.h"
 #include "AmdPreSr.h"
+#include "AmdLayout.h"
 #include "StallWatch.h"
 #include "RenoComposition.h"
 #include "Foveation.h"
@@ -347,6 +348,12 @@ bool IsAmd(ID3D12Device* d)
                             amd = SUCCEEDED(a->GetDesc1(&desc)) && desc.VendorId == 0x1002;
                             LOG_INFO("AMD pre-SR physical adapter vendor: {:04X}, AMD: {}", desc.VendorId, amd);
                         });
+    // Under Wine DXGI's vendor can be spoofed by DXVK itself; IdentifyGpu took it from the Vulkan driver
+    if (!amd && Util::IsWine() && IdentifyGpu::isAmdAdapter(d->GetAdapterLuid()))
+    {
+        LOG_INFO("AMD pre-SR: Wine, the Vulkan driver says AMD");
+        amd = true;
+    }
     return amd;
 }
 // This process's share of the adapter's local memory. Logged at every resolution change, because
@@ -476,7 +483,8 @@ AmdPreSr::Settings SettingsFromConfig(const Config& cfg, float modelScale)
     s.strength = cfg.DlssNrRenoComposition.value_or_default()
                      ? 1.f
                      : std::clamp(cfg.AmdEffectStrength.value_or_default(), 0.f, 2.f);
-    s.fast = cfg.AmdQuality.value_or_default() == 0;
+    s.fast = cfg.AmdQuality.value_or_default() != 1;
+    s.superfast = cfg.AmdQuality.value_or_default() == 2;
     s.toneCurve = UINT(std::clamp(cfg.AmdToneCurve.value_or_default(), 0, 1));
     s.toneLift = std::clamp(cfg.AmdToneLift.value_or_default(), 0.f, .25f);
     s.gameExposure = cfg.AmdUseGameExposure.value_or_default();
@@ -496,34 +504,62 @@ std::filesystem::path LibraryFolder()
 }
 bool HostKeptOnHip(const std::string& backend) { return _stricmp(backend.c_str(), "HIP") == 0; }
 bool HostKeptOnHip() { return HostKeptOnHip(Config::Instance()->HostComputeBackend.value_or_default()); }
+const char* NgxHostBuild()
+{
+    // danielblnc's host is the danielblnc runtime: HIP, not available under Wine
+    if (Util::IsWine())
+        return nullptr;
+    // By size alone, cheap enough for DllMain and Config's load: the pass the host is copied from, then the copy.
+    std::error_code ec;
+    const auto dir = Directory();
+    for (const auto& file : { dir / L"dlssnr_amd_pass1.dll", dir / L"dlssnr_amd_host" / L"neuralhub_host.dll" })
+    {
+        const auto size = std::filesystem::file_size(file, ec);
+        if (ec)
+            continue;
+        for (const auto* layout : { &AmdPreSr::kAmd080, &AmdPreSr::kAmd090 })
+            if (size == layout->size)
+                return layout->name;
+        return nullptr;
+    }
+    return nullptr;
+}
 bool NeuralHubFgInstalled(const std::filesystem::path& library, const std::string& backend, bool dlssgOutput,
                           bool otherFgOutput, bool danielNr)
 {
     // Another FG picked as the output (XeFG, FSR FG): NeuralHub's DLSS-FG would take the game's frames from it
-    if (HostKeptOnHip(backend) || otherFgOutput)
+    if (otherFgOutput)
         return false;
+    const char* build = NgxHostBuild();
+    if (!build)
+        return false;
+    // 0.8.0 only: its compute runtime is HIP or D3D12 for the whole host, and its FG needs D3D12, where its NR is off.
     // With danielblnc's NR the game's own nvngx_dlssg.dll does not count: the FG would take its NR away.
-    if (danielNr && !dlssgOutput && _stricmp(backend.c_str(), "D3D12") != 0)
+    const bool v080 = std::strcmp(build, "0.8.0") == 0;
+    if (v080 && (HostKeptOnHip(backend) || (danielNr && !dlssgOutput && _stricmp(backend.c_str(), "D3D12") != 0)))
         return false;
     std::error_code ec;
     const auto dir = Directory();
     const auto host = dir / L"dlssnr_amd_host";
-    // dlssnr_amd_host\ is made when the host first loads: before that, danielblnc 0.8.0 beside OptiScaler is the host
-    const char* build = std::filesystem::exists(host / L"neuralhub_host.dll", ec) ? "0.8.0" : RuntimeName();
-    return build && std::strcmp(build, "0.8.0") == 0 &&
-           (std::filesystem::exists(host / L"nvngx_dlssg.dll", ec) ||
+    return (std::filesystem::exists(host / L"nvngx_dlssg.dll", ec) ||
             std::filesystem::exists(library / L"nvngx_dlssg.dll", ec) ||
             std::filesystem::exists(dir / L"nvngx_dlssg.dll", ec));
 }
-bool HostD3d12Supported(const LUID* luid)
+static device_info::HwGeneration Generation(const LUID* luid)
 {
     auto gen = IdentifyGpu::getPrimaryGpu().amdHwGeneration;
     if (luid)
         for (const auto& gpu : IdentifyGpu::getAllGpus())
             if (IsEqualLUID(gpu.luid, *luid))
                 gen = gpu.amdHwGeneration;
+    return gen;
+}
+bool HostD3d12Supported(const LUID* luid)
+{
+    const auto gen = Generation(luid);
     return gen == device_info::HwGeneration::kUndefinedGeneration || gen >= device_info::HwGeneration::kGfx11;
 }
+bool HostHipSupported(const LUID* luid) { return Generation(luid) == device_info::HwGeneration::kGfx10_3; }
 bool NeuralHubFgFilesInstalled()
 {
     // The INI's own FGOutput, read once: a volatile override or a menu change mid-game does not move the host.
@@ -537,6 +573,9 @@ bool NeuralHubFgFilesInstalled()
 bool NeuralHubFgInstalled() { return NeuralHubFgFilesInstalled() && HostD3d12Supported(); }
 bool NeuralHubFgServed()
 {
+    // OpenFG is the DLSS-FG provider (or the FG) this session
+    if (State::Instance().openFgActive)
+        return false;
     return (State::Instance().NeuralHubArmOk && State::Instance().NVNGX_DLSSG_Path.has_value() && !HostKeptOnHip()) ||
            NeuralHubFgInstalled();
 }
@@ -603,8 +642,8 @@ bool EnsureNgxHost(ID3D12Device* device, ID3D12CommandQueue* q, bool wanted)
     if (Exiting() || !device)
         return false;
     const auto active = DlssNr::Backend::ActiveKindFromConfig();
-    // Another NR runtime (or none) is selected: danielblnc 0.8.0's host still provides DLSS-SR/DLSS-RR on its own,
-    // without its NR, as long as its pass file is installed.
+    // Another NR runtime (or none) is selected: danielblnc's host (0.8.0, 0.9.0) still provides DLSS-SR/DLSS-RR on its
+    // own, without its NR, as long as its pass file is installed.
     const bool hostOnly = active != DlssNr::Backend::Kind::Daniel;
     if (hostOnly)
     {
@@ -614,8 +653,8 @@ bool EnsureNgxHost(ID3D12Device* device, ID3D12CommandQueue* q, bool wanted)
     }
     else if (!HasFiles())
         return false;
-    const char* build = RuntimeName();
-    if (!build || std::strcmp(build, "0.8.0") != 0)
+    const char* build = NgxHostBuild();
+    if (!build)
         return false;
     if (!IsAmd(device))
         return false;
@@ -726,8 +765,7 @@ bool NgxHostInstalled()
         return true;
     if (IdentifyGpu::getPrimaryGpu().vendorId != VendorId::AMD)
         return false;
-    const char* build = RuntimeName();
-    return build && std::strcmp(build, "0.8.0") == 0;
+    return NgxHostBuild() != nullptr;
 }
 bool EnsureNgxHostForInterop()
 {
@@ -745,6 +783,103 @@ bool EnsureNgxHostForInterop()
     LOG_INFO("AMD neural: NeuralHub host for a w/Dx12 DLSS feature: {}", armed ? "armed" : "not armed");
     return armed;
 }
+// The backend for `active` on device and q, and what runs with it, published (caller holds initMutex); null when the
+// submission hook could not be installed.
+static DlssNr::Backend::Host* StartBackend(ID3D12Device* device, ID3D12CommandQueue* q, DlssNr::Backend::Kind active)
+{
+    const auto adapter = device->GetAdapterLuid();
+    if (!InstallSubmissionHook(device, q))
+        return nullptr;
+    DlssNr::Backend::Host* b = nullptr;
+    if (DlssNr::Backend::SubmissionHooksWanted() && DlssNr::Submission::Hooks::IsArmed())
+        DlssNr::Submission::Hooks::SetProxyWrap(true);
+    std::string label;
+    if (active == DlssNr::Backend::Kind::Lmxxf)
+    {
+        const wchar_t* file = DlssNr::Backend::LmxxfRuntimeFile();
+        b = new DlssNr::Backend::LmxxfBackend(device, q, Directory(), file);
+        label = wcscmp(file, L"LmxxfNrRuntime.dll") == 0 ? "lmxxf" : "rdna2 (Rdna2NrRuntime.dll)";
+    }
+    else if (active == DlssNr::Backend::Kind::Mochizuki)
+    {
+        b = new DlssNr::Backend::LmxxfBackend(device, q, Directory(), L"MochizukiNrRuntime.dll");
+        label = "mochizuki";
+        if (Util::IsWine())
+            LOG_WARN("AMD neural: mochizuki under Wine/Proton {}: untested on Linux; its log says how far it got",
+                     Util::WineVersion());
+    }
+    else
+    {
+        b = new DlssNr::Backend::DanielBackend(device, q, Directory());
+        const char* build = RuntimeName();
+        label = build ? std::string("danielblnc ") + build : std::string("danielblnc");
+    }
+    // Which runtime the INI's NrBackend got, once: a name that is none of them runs danielblnc (Kind.h). lmxxf
+    // and mochizuki refuse a GPU before the RX 9000 series in their own logs.
+    {
+        const auto raw = Config::Instance()->NrBackend.value_or_default();
+        const bool named = DlssNr::Backend::ParseKind(raw) != DlssNr::Backend::Kind::Daniel || raw.empty() ||
+                           _stricmp(raw.c_str(), "auto") == 0 || _stricmp(raw.c_str(), "daniel") == 0;
+        if (!named)
+            LOG_WARN("AMD neural: NrBackend={} is not a runtime (daniel, lmxxf, rdna2, mochizuki, auto or off); "
+                     "danielblnc runs instead",
+                     raw);
+        LOG_INFO("AMD neural: NrBackend={} runs {}", raw, label);
+    }
+    {
+        std::lock_guard guard(runtimeLabelMutex);
+        runtimeLabel = std::move(label);
+    }
+    device->QueryInterface(IID_IUnknown, reinterpret_cast<void**>(&backendDevice));
+    backendAdapter = adapter;
+    // Before the backend is published: InvalidateHistory reaches the stabilizer through it.
+    stabilizer = std::make_unique<AmdPreSr::ResidualStabilizer>(device);
+    composition = std::make_unique<AmdPreSr::RenoComposition>(device);
+    person = std::make_unique<DlssNr::Person::Partition>(device);
+    foveation = std::make_unique<AmdPreSr::Foveation::Passes>(device);
+    backend.store(b);
+    neuralTimer = std::make_unique<GpuTime_Dx12>(device);
+    return b;
+}
+
+void ReserveAtStart(IDXGISwapChain* sc, ID3D12CommandQueue* q)
+{
+    static std::atomic<bool> tried { false };
+    if (!sc || !q || tried.exchange(true))
+        return;
+    const auto& cfg = *Config::Instance();
+    if (!cfg.DlssNrEnabled.value_or_default() || !cfg.DlssNrReserveAtStart.value_or_default() || Exiting() ||
+        DlssNr::Backend::ActiveKindFromConfig() != DlssNr::Backend::Kind::Mochizuki || !HasFiles())
+        return;
+    // NR without upscaling builds its own network at its first frame; an upscaler already made sizes it at its first.
+    if (DlssNr::Backend::MochizukiPlacementNow() == DlssNr::Backend::MochizukiPlace::Present ||
+        cfg.DlssNrPresent.value_or_default() || State::Instance().currentFeature)
+    {
+        LOG_INFO("AMD neural: no reservation at start: {}",
+                 State::Instance().currentFeature ? "the upscaler is up already"
+                                                  : "NR without upscaling takes the frames until an upscaler comes");
+        return;
+    }
+    DXGI_SWAP_CHAIN_DESC desc {};
+    ID3D12Device* device = nullptr;
+    if (FAILED(sc->GetDesc(&desc)) || !desc.BufferDesc.Width || !desc.BufferDesc.Height ||
+        FAILED(q->GetDevice(IID_PPV_ARGS(&device))))
+        return;
+    std::lock_guard initGuard(initMutex);
+    auto b = backend.load();
+    if (IsAmd(device) && !b)
+        b = StartBackend(device, q, DlssNr::Backend::Kind::Mochizuki);
+    device->Release();
+    if (!b)
+        return;
+    // The swapchain's size, which NR without upscaling, the frame after the upscaler and native resolution (DLAA,
+    // FSR native AA) have, and a float colour: the first frame of another size or format rebuilds it, the reserved
+    // network freed first when the VRAM asks for it.
+    const bool reserved = b->Reserve(desc.BufferDesc.Width, desc.BufferDesc.Height, DXGI_FORMAT_R16G16B16A16_FLOAT);
+    LOG_INFO("AMD neural: mochizuki reservation at start for {}x{}: {}", desc.BufferDesc.Width,
+             desc.BufferDesc.Height, reserved ? "made (see mochizuki_nr.log)" : "not made; NR starts at its first frame");
+}
+
 static bool Run(ID3D12GraphicsCommandList* cmd, NVSDK_NGX_Parameter* params, ID3D12CommandQueue* q, bool afterUpscale,
                 ID3D12Resource** outResult)
 {
@@ -811,6 +946,8 @@ static bool Run(ID3D12GraphicsCommandList* cmd, NVSDK_NGX_Parameter* params, ID3
         device->Release();
         return false;
     }
+    // NR without upscaling's mochizuki network goes before this path builds its own (or uses the one it kept).
+    AmdPresentExperimental::ReleaseForUpscaler();
     ID3D12CommandQueue* confirmedQ = nullptr;
     if (!q)
     {
@@ -865,60 +1002,12 @@ static bool Run(ID3D12GraphicsCommandList* cmd, NVSDK_NGX_Parameter* params, ID3
     }
     std::lock_guard initGuard(initMutex);
     auto b = backend.load();
-    if (!b)
+    if (!b && !(b = StartBackend(device, q, active)))
     {
-        if (!InstallSubmissionHook(device, q))
-        {
-            device->Release();
-            if (confirmedQ)
-                confirmedQ->Release();
-            return true;
-        }
-        if (DlssNr::Backend::SubmissionHooksWanted() && DlssNr::Submission::Hooks::IsArmed())
-            DlssNr::Submission::Hooks::SetProxyWrap(true);
-        std::string label;
-        if (active == DlssNr::Backend::Kind::Lmxxf)
-        {
-            const wchar_t* file = DlssNr::Backend::LmxxfRuntimeFile();
-            b = new DlssNr::Backend::LmxxfBackend(device, q, Directory(), file);
-            label = wcscmp(file, L"LmxxfNrRuntime.dll") == 0 ? "lmxxf" : "rdna2 (Rdna2NrRuntime.dll)";
-        }
-        else if (active == DlssNr::Backend::Kind::Mochizuki)
-        {
-            b = new DlssNr::Backend::LmxxfBackend(device, q, Directory(), L"MochizukiNrRuntime.dll");
-            label = "mochizuki";
-        }
-        else
-        {
-            b = new DlssNr::Backend::DanielBackend(device, q, Directory());
-            const char* build = RuntimeName();
-            label = build ? std::string("danielblnc ") + build : std::string("danielblnc");
-        }
-        // Which runtime the INI's NrBackend got, once: a name that is none of them runs danielblnc (Kind.h). lmxxf
-        // and mochizuki refuse a GPU before the RX 9000 series in their own logs.
-        {
-            const auto raw = Config::Instance()->NrBackend.value_or_default();
-            const bool named = DlssNr::Backend::ParseKind(raw) != DlssNr::Backend::Kind::Daniel || raw.empty() ||
-                               _stricmp(raw.c_str(), "auto") == 0 || _stricmp(raw.c_str(), "daniel") == 0;
-            if (!named)
-                LOG_WARN("AMD neural: NrBackend={} is not a runtime (daniel, lmxxf, rdna2, mochizuki, auto or off); "
-                         "danielblnc runs instead",
-                         raw);
-            LOG_INFO("AMD neural: NrBackend={} runs {}", raw, label);
-        }
-        {
-            std::lock_guard guard(runtimeLabelMutex);
-            runtimeLabel = std::move(label);
-        }
-        device->QueryInterface(IID_IUnknown, reinterpret_cast<void**>(&backendDevice));
-        backendAdapter = adapter;
-        // Before the backend is published: InvalidateHistory reaches the stabilizer through it.
-        stabilizer = std::make_unique<AmdPreSr::ResidualStabilizer>(device);
-        composition = std::make_unique<AmdPreSr::RenoComposition>(device);
-        person = std::make_unique<DlssNr::Person::Partition>(device);
-        foveation = std::make_unique<AmdPreSr::Foveation::Passes>(device);
-        backend.store(b);
-        neuralTimer = std::make_unique<GpuTime_Dx12>(device);
+        device->Release();
+        if (confirmedQ)
+            confirmedQ->Release();
+        return true;
     }
     // The backend and its runtime session belong to the device they were built on. A frame recorded on another
     // one (a second adapter) goes to SR untouched rather than reach resources that device cannot use. A different

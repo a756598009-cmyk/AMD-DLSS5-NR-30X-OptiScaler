@@ -28,17 +28,27 @@ class DxgiFactoryWrappedCalls
     // To prevent recursive FG swapchain creation
     inline static bool _skipFGSwapChainCreation = false;
 
+    // Set only while the FG backend creates its swapchain (see DxgiFactoryHooks)
+    inline static bool _insideFGSwapChainCreation = false;
+
     class ScopedSkipFGSCCreation
     {
       private:
         bool previousState;
+        bool previousInside;
 
       public:
         ScopedSkipFGSCCreation()
         {
             previousState = DxgiFactoryWrappedCalls::_skipFGSwapChainCreation;
+            previousInside = DxgiFactoryWrappedCalls::_insideFGSwapChainCreation;
             DxgiFactoryWrappedCalls::_skipFGSwapChainCreation = true;
+            DxgiFactoryWrappedCalls::_insideFGSwapChainCreation = true;
         }
-        ~ScopedSkipFGSCCreation() { DxgiFactoryWrappedCalls::_skipFGSwapChainCreation = previousState; }
+        ~ScopedSkipFGSCCreation()
+        {
+            DxgiFactoryWrappedCalls::_skipFGSwapChainCreation = previousState;
+            DxgiFactoryWrappedCalls::_insideFGSwapChainCreation = previousInside;
+        }
     };
 };

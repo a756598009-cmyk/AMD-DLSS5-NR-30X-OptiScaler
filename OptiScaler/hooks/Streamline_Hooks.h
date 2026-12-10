@@ -278,6 +278,7 @@ class StreamlineHooks
     static void updateDlssgOptions();
 
     static void unhookInterposer();
+    static void forgetInterposer();
     static void hookInterposer(HMODULE slInterposer);
     static inline HMODULE hookedInterposerModule = nullptr;
 
@@ -287,6 +288,8 @@ class StreamlineHooks
     // so hooking a new copy must never remove the hook from a copy that is still loaded.
     // A slot is released only after the loader really unmapped its module (see onModuleFreed).
     // Callers of hook*/unhook* must hold the matching mutexHook* (same as before).
+    // A thread holding the loader lock can wait for a mutexHook*, so never take the loader lock while holding one:
+    // no GetModuleHandle/GetModuleFileName/GetProcAddress/LoadLibrary, look those up before locking.
 
     static void unhookDlss();
     static void hookDlss(HMODULE slDlss);
@@ -389,11 +392,16 @@ class StreamlineHooks
         void* target;                     // slGetPluginFunction inside the plugin
         HMODULE module;
         size_t imageSize;
-        std::wstring path;
+        std::wstring path;               // NT path of the mapped file (GetMappedFileNameW)
         uint8_t patchBytes[kPatchBytes]; // bytes at target right after attaching, to detect a fresh image
     };
 
     inline static PluginHookSlot pluginSlots[(size_t) SlPlugin::Count][kMaxPluginInstances];
+
+    // Hooked slInit export, its image and bytes, a fresh image at the same address doesn't have the patch
+    inline static void* hookedInterposerInit = nullptr;
+    inline static std::wstring hookedInterposerPath;
+    inline static uint8_t hookedInterposerPatch[kPatchBytes] {};
 
     static const char* pluginName(SlPlugin plugin);
     static std::mutex& pluginMutex(SlPlugin plugin);

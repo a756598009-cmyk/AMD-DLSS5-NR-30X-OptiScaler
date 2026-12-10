@@ -26,6 +26,8 @@ extern "C"
 /* MochizukiNrGetFeatures bits. ANY_QUEUE: the runtime follows whichever queue executes the list, so a queue change
  * needs no new session. */
 #define MOCHIZUKI_NR_FEATURE_ANY_QUEUE 1u
+/* RESERVE: PrepareFrame takes LMXXF_NR_FRAME_FLAG_RESERVE. */
+#define MOCHIZUKI_NR_FEATURE_RESERVE 2u
 
     /* One later pass's model controls (MochizukiNrControls::pass[0] is pass 2, pass[1] is pass 3). */
     typedef struct MochizukiNrPassControls
@@ -205,6 +207,18 @@ extern "C"
          * Quality, 1 Balanced, 2 Performance, 3 Ultra Performance (default, also for a host whose struct ends before
          * it). A change rebuilds the network. */
         uint32_t optimized_layers;
+        /* Upstream 0.1.0's [CC_SMALL_FP8_OPTIMIZED] Layers, for CC_SMALL_FP8_OPTIMIZED (LMXXF_NR_FRAME_FLAG_EXPERIMENTAL):
+         * 0 or 1 Quality (default, also for a host whose struct ends before it), 2 Performance, 3 Ultra Performance. A
+         * change rebuilds the network. */
+        uint32_t small_optimized_layers;
+        /* Upstream 0.1.0's [Network] Style Grade Acceleration: 1 (default, also for a host whose struct ends before it)
+         * Natural and Cinematic graded in closed form, 0 in the table form as before. Per frame, no rebuild. */
+        uint32_t style_grade_accel;
+        /* Passes (fast) Interleaved (upstream 0.0.9, reno_fast_method 4): its legacy pass count 2..8 (default 3), its
+         * preset 1 (0.0.8.4's method, the default) or 2, and its depth disocclusion check (1 on, the default). */
+        uint32_t reno_fast_interleaved_passes;
+        uint32_t reno_fast_interleaved_preset;
+        uint32_t reno_fast_interleaved_depth;
     } MochizukiNrControls;
 
     /* What the session is doing, for a menu. Safe to ask from any thread, at any rate. */
@@ -236,7 +250,9 @@ extern "C"
            (RX 7000, experimental), 2 the RDNA3 one from ACO's gfx11 machine code, 3 the RDNA2 one, its matrices emulated
            in ALU (RX 6000, experimental). */
         uint32_t network;
-        uint32_t experimental; /* 1: the frames run on CC_SMALL_FP8_EXPERIMENTAL */
+        /* CC_SMALL_FP8_OPTIMIZED (CC_SMALL_FP8_EXPERIMENTAL's successor): 0 not running, else 1 + its level (1 Quality,
+           3 Performance, 4 Ultra Performance) */
+        uint32_t experimental;
         /* CC_SILVER_AARDWOLD_OPTIMIZED: 0 not running, else 1 + its Optimized layers level (1 Quality .. 4 Ultra
            Performance) */
         uint32_t optimized;

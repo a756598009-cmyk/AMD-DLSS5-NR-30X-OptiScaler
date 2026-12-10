@@ -267,7 +267,7 @@ constexpr float kTemporalReject = 0.50f;
 // are pinned by their SHA-256, so these are constants: 310.8.0 block70 0x39EB,
 // the 310.9 small model's block30 0x3A23. TemporalConfig::history_strength scales it.
 constexpr float kPostBlendScale = 0.73974609375f;
-constexpr float kPostBlendScaleSmall = 0.76708984375f;
+constexpr float kPostBlendScaleSmallFp8 = 0.76708984375f;
 // The pre block's push, PushFSwin + PushPreImage (nr_graph.cpp).
 constexpr uint32_t kPrePushBytes = sizeof(PushFSwin) + sizeof(PushPreImage);
 constexpr uint32_t kPreSeedAt = sizeof(PushFSwin) + offsetof(PushPreImage, seed);
@@ -332,6 +332,8 @@ struct Temporal {
     nrvk::Kernel pre, post;
     // post / post_pp with the Style grade (temporal_post_*_grade.spv), when the folder has them.
     nrvk::Kernel post_grade, post_grade_pp[2];
+    // and in closed form (temporal_post_*_grade_accel.spv, [Network] Style Grade Acceleration)
+    nrvk::Kernel post_grade_accel, post_grade_accel_pp[2];
     const nrvk::Kernel* original_pre{};
     const nrvk::Kernel* original_post{};
     float history_strength{1.0f};
@@ -356,10 +358,12 @@ struct Temporal {
         if (pre.device) pre.destroy();
         if (post.device) post.destroy();
         if (post_grade.device) post_grade.destroy();
+        if (post_grade_accel.device) post_grade_accel.destroy();
         for (unsigned c = 0; c < 2; ++c) {
             if (pre_pp[c].device) pre_pp[c].destroy();
             if (post_pp[c].device) post_pp[c].destroy();
             if (post_grade_pp[c].device) post_grade_pp[c].destroy();
+            if (post_grade_accel_pp[c].device) post_grade_accel_pp[c].destroy();
         }
         if (history_b.handle) ctx.destroy(history_b);
         if (hpass.handle) ctx.destroy(hpass);
@@ -372,7 +376,7 @@ struct Temporal {
 };
 
 struct Runtime::Impl {
-    NetworkModel network = NetworkModel::Original;
+    NetworkModel network = NetworkModel::SilverAardwold;
     float post_blend_scale = kPostBlendScale;   // this network's blend_scale
     NrSession session;
     nrvk::Kernel alpha, mask_pre, mask_resolve;
@@ -687,6 +691,12 @@ struct Runtime::Impl {
     bool style_grade{};
     // [Network] Style Grade (Runtime::set_style_grade): false = the post block without the grade, as 0.0.6 ran it
     bool style_grade_on{true};
+    // The grade in closed form (g_fswinimagepost32_grade_accel.spv and the temporal *_grade_accel twins, built when the
+    // folder has them: style_grade_accel); Runtime::set_style_grade_acceleration: true dispatches them for Natural /
+    // Cinematic, false the table form (*_grade.spv) as before.
+    nrvk::Kernel post_grade_accel;
+    bool style_grade_accel{};
+    bool style_grade_accel_on{true};
     nrvk::Context::Image encoded;
     // An 8-bit frame: the answer is rounded as frame_image.py does before the
     // format-converting blit (alpha pass or the post block's store).
@@ -697,9 +707,11 @@ struct Runtime::Impl {
     bool direct_in{};
 #if NR_INT4
     bool int4{};   // CC_SILVER_AARDWOLD_OPTIMIZED's int4 layers (Runtime::int4)
-    int layers{};  // and its level (Runtime::layers)
 #endif
-    bool experimental{};   // CC_SMALL_FP8_EXPERIMENTAL (Runtime::experimental)
+    int layers{};  // an optimized network's level (Runtime::layers)
+    bool small_fp8_optimized{};   // CC_SMALL_FP8_OPTIMIZED (Runtime::small_fp8_optimized)
+    bool small_fp8_performance{};   // it at Performance or Ultra Performance (aco/small-optimized-performance/)
+    bool small_fp8_ultra{};   // it at Ultra Performance (aco/small-optimized-ultra/)
     bool optimized{};   // CC_SILVER_AARDWOLD_OPTIMIZED (Runtime::optimized)
     // The post block stores into an image in the frame's (UNORM) format and the
     // write-back is a copy; see the graph's --out0-format.
@@ -1095,6 +1107,88 @@ struct Runtime::Impl {
         }
         if (k.feature_checks.size() > 256) k.feature_checks.clear();
     }
+
+    // ---- recovery after a wait ran out ---------------------------------------
+    //
+    // The ready-queue and tile counters add `need` every frame and are compared with need x epoch, so one frame that
+    // loses an item to a poll budget leaves its consumer short for good: every later frame spends its whole budget
+    // (~1.1 s a frame on an RX 9060 XT) until the network is built again. Each recording copies the waits' error
+    // words into a host-visible buffer after the network; a later recording that finds one set - read without
+    // waiting, whatever has landed by then - zeroes the network memory before its network, as a new plan's first
+    // recording does (NrSession::retarget): counters, epochs and error words start again from zero, the history
+    // images are kept. NR_WAIT_RECOVER=0 turns it off.
+    struct Recover {
+        static constexpr uint64_t kSettle = 4;   // recordings after a reset that a late copy may still show it
+        bool off{};
+        nrvk::Buffer buf{};
+        std::vector<VkBufferCopy> regions;       // error word -> buffer word, tile counters then persistent runs
+        uint64_t reset_at{~0ull};
+        uint64_t resets{};
+    };
+    Recover recover;
+    void recover_record(VkCommandBuffer cmd) {
+        auto& r = recover;
+        auto& s = session;
+        if (r.off) return;
+        if (!r.buf.handle) {
+            const char* e = std::getenv("NR_WAIT_RECOVER");
+            if ((e && std::atoi(e) == 0) || (s.tc_err.empty() && s.persist_err.empty()) || !s.arenas) {
+                r.off = true;
+                return;
+            }
+            for (uint32_t w : s.tc_err)
+                r.regions.push_back({VkDeviceSize(s.tc_base + w) * 4, VkDeviceSize(r.regions.size()) * 4, 4});
+            for (uint32_t b : s.persist_err) r.regions.push_back({b, VkDeviceSize(r.regions.size()) * 4, 4});
+            try {
+                r.buf = s.ctx.buffer(VkDeviceSize(r.regions.size()) * 4, true);
+            } catch (const std::exception& x) {
+                nr::logf("[nr] wait recovery off: no host-visible buffer (%s)", x.what());
+                r.off = true;
+                return;
+            }
+            std::memset(r.buf.mapped, 0, r.regions.size() * 4);
+        }
+        VkMemoryBarrier mb{VK_STRUCTURE_TYPE_MEMORY_BARRIER};
+        mb.srcAccessMask = VK_ACCESS_SHADER_WRITE_BIT;
+        mb.dstAccessMask = VK_ACCESS_TRANSFER_READ_BIT;
+        vkCmdPipelineBarrier(cmd, VK_PIPELINE_STAGE_COMPUTE_SHADER_BIT, VK_PIPELINE_STAGE_TRANSFER_BIT, 0, 1, &mb, 0,
+                             nullptr, 0, nullptr);
+        vkCmdCopyBuffer(cmd, s.act.handle, r.buf.handle, uint32_t(r.regions.size()), r.regions.data());
+        // The next network's writes (and a reset's fill) after this read.
+        vkCmdPipelineBarrier(cmd, VK_PIPELINE_STAGE_TRANSFER_BIT,
+                             VK_PIPELINE_STAGE_COMPUTE_SHADER_BIT | VK_PIPELINE_STAGE_TRANSFER_BIT, 0, 0, nullptr, 0,
+                             nullptr, 0, nullptr);
+    }
+    // Before NrSession::retarget, which then records the fill.
+    void recover_read() {
+        auto& r = recover;
+        auto& s = session;
+        if (!r.buf.handle) return;
+        uint32_t* w = static_cast<uint32_t*>(r.buf.mapped);
+        size_t hit = r.regions.size();
+        for (size_t i = 0; i < r.regions.size() && hit == r.regions.size(); ++i)
+            if (w[i]) hit = i;
+        if (hit == r.regions.size()) return;
+        if (r.reset_at != ~0ull && recordings < r.reset_at + Recover::kSettle) return;
+        const uint32_t v = w[hit];
+        std::memset(w, 0, r.regions.size() * 4);
+        r.reset_at = recordings;
+        ++r.resets;
+        if (s.arenas && s.arenas->act) s.arenas->act->loaded = 0;
+        if (r.resets <= 3 || (r.resets & (r.resets - 1)) == 0) {
+            std::string what = hit < s.tc_err.size()
+                ? "tile counter " + (hit < s.tc_pair.size() ? s.tc_pair[hit] : std::to_string(hit))
+                : "persistent run " + std::to_string(hit - s.tc_err.size()) + " layer " + std::to_string(v - 1u);
+            nr::logf("[nr] a wait ran out (%s): network memory zeroed before recording %llu (%llu time%s)",
+                     what.c_str(), (unsigned long long)recordings, (unsigned long long)r.resets,
+                     r.resets == 1 ? "" : "s");
+        }
+    }
+    // NR_TEST_SPIN_CAP=<polls> caps the persistent runs' poll budget; NR_TEST_GIVE_UP=<recording>[:<run>] makes one
+    // persistent run of that recording (by default the frame's last) give up at its first wait (budget 0): lost
+    // items without a hang, for testing the above.
+    struct SpinTest { bool tried{}, on{}; uint32_t cap{~0u}; uint64_t give_up{~0ull}; size_t disp{~size_t(0)}; };
+    SpinTest spin_test;
 
     // MZ_STAGE_DUMP=<dir> (diagnostic, off unless set): statistics of every activation value of one frame, taken in
     // the recording right after the dispatch that produced it, so one network can be compared with another stage by
@@ -1728,10 +1822,12 @@ struct Runtime::Impl {
         for (auto& r : retiring) if (r.first.handle) session.ctx.destroy(r.first);
         if (mask_pre.device) mask_pre.destroy();
         if (post_grade.device) post_grade.destroy();
+        if (post_grade_accel.device) post_grade_accel.destroy();
         if (mask_resolve.device) mask_resolve.destroy();
         if (timing) { vkDestroyQueryPool(s.ctx.device, timing, nullptr); timing = VK_NULL_HANDLE; }
         if (step_pool) { vkDestroyQueryPool(s.ctx.device, step_pool, nullptr); step_pool = VK_NULL_HANDLE; }
         if (check.buf.handle) s.ctx.destroy(check.buf);
+        if (recover.buf.handle) s.ctx.destroy(recover.buf);
         incheck.destroy(s.ctx);
         temporal.destroy(s.ctx);
         if (s.ctx.pipeline_cache) {
@@ -2337,9 +2433,9 @@ Runtime::Runtime(const HostDevice& host, const RuntimeConfig& config, const Cont
     // The model: the caller's choice over DLSSNR_MODEL over dlssnr-amd.ini [Network] Model; none of them: the
     // small model. Its weights (dlssnr-small.bin, made by install.ps1 from the 310.9 DLL) are only in an installed
     // tree; missing: the original model, and the log says why.
-    NetworkModel network = NetworkModel::Small;
-    bool experimental = false, optimized = false;
-    const std::filesystem::path xroot = data / "aco" / "experimental", oroot = data / "aco" / "optimized";
+    NetworkModel network = NetworkModel::SmallFp8;
+    bool small_fp8_optimized = false, optimized = false;
+    const std::filesystem::path xroot = data / "aco" / "small-optimized", oroot = data / "aco" / "optimized";
     {
         std::string env;
 #ifdef _WIN32
@@ -2347,35 +2443,35 @@ Runtime::Runtime(const HostDevice& host, const RuntimeConfig& config, const Cont
 #endif
         if (env.empty()) if (const char* e = std::getenv("DLSSNR_MODEL")) env = e;
         const int ev = env.empty() ? -1 : nr::network_value(env);
-        if (!env.empty() && ev < 0) nr::logf("[nr] DLSSNR_MODEL=%s is not small or original: ignored", env.c_str());
+        if (!env.empty() && ev < 0) nr::logf("[nr] DLSSNR_MODEL=%s is not a network's codename: ignored", env.c_str());
         const int iv = config.network >= 0 || ev >= 0 ? -1 : nr::ini_network((data.parent_path() / "dlssnr-amd.ini").string());
         const char* from = config.network >= 0 ? "caller" : ev >= 0 ? "DLSSNR_MODEL" : iv >= 0 ? "dlssnr-amd.ini" : "default";
         const int v = config.network >= 0 ? config.network : ev >= 0 ? ev : iv;
-        if (v == 0) network = NetworkModel::Original;
+        if (v == 0) network = NetworkModel::SilverAardwold;
         std::error_code ec;
-        // CC_SMALL_FP8_EXPERIMENTAL: the small model with its own weights (the host makes them at first use, in
-        // aco-cache) and shaders (aco/experimental/shaders: the Linux network's, run as ACO's machine code, RDNA4's only);
-        // anything missing: the small model.
+        // CC_SMALL_FP8_OPTIMIZED: the small model with its own weights (the host makes them at first use, in
+        // aco-cache) and shaders (aco/small-optimized/shaders: Quality, Performance below; the Linux network's, run as
+        // ACO's machine code, RDNA4's only); anything missing: the small model.
         if (v == 2) {
             const char* missing = !installed ? "not an installed tree"
                 : config.arch != Arch::rdna4 ? "it is RDNA4's network"
                 : aco.empty() ? "it needs ACO (a driver with pipeline binaries)"
                 : !std::filesystem::is_regular_file(xroot / "shaders" / "fixed-attention.txt", ec) ||
-                          !std::filesystem::is_directory(xroot / "shaders" / "temporal", ec) ? "dlssnr-amd/aco/experimental/ is incomplete"
-                : !std::filesystem::is_regular_file(data / "aco-cache" / "dlssnr-small-experimental.nrb", ec) ? "its weights are missing"
+                          !std::filesystem::is_directory(xroot / "shaders" / "temporal", ec) ? "dlssnr-amd/aco/small-optimized/ is incomplete"
+                : !std::filesystem::is_regular_file(data / "aco-cache" / "dlssnr-small-optimized.nrb", ec) ? "its weights are missing"
                 : nullptr;
             if (missing) {
-                nr::logf("[nr] CC_SMALL_FP8_EXPERIMENTAL (%s) but %s: CC_SMALL_FP8", from, missing);
+                nr::logf("[nr] CC_SMALL_FP8_OPTIMIZED (%s) but %s: CC_SMALL_FP8", from, missing);
                 impl_->network_note = missing;
             } else {
-                experimental = true;
+                small_fp8_optimized = true;
             }
         }
         // CC_SILVER_AARDWOLD_OPTIMIZED: the 310.8 model with its own weights (the host makes them at first use, in
         // aco-cache) and shaders (aco/optimized/shaders: the Linux network's, run as ACO's machine code, RDNA4's only;
         // with its int4 layers int4*/, below); anything missing: the 310.8 model as it is.
         if (v == 3) {
-            network = NetworkModel::Original;
+            network = NetworkModel::SilverAardwold;
             const char* missing = !installed ? "not an installed tree"
                 : config.arch != Arch::rdna4 ? "it is RDNA4's network"
                 : aco.empty() ? "it needs ACO (a driver with pipeline binaries)"
@@ -2390,24 +2486,24 @@ Runtime::Runtime(const HostDevice& host, const RuntimeConfig& config, const Cont
                 optimized = true;
             }
         }
-        const char* missing = network != NetworkModel::Small || experimental ? nullptr
+        const char* missing = network != NetworkModel::SmallFp8 || small_fp8_optimized ? nullptr
             : !installed ? "not an installed tree"
             : !std::filesystem::is_regular_file(data / "dlssnr-small.bin", ec) ? "dlssnr-amd/dlssnr-small.bin is missing (run install.ps1 with the 310.9.16 nvngx_dlssnr.dll)"
             : nullptr;
         if (missing) {
             nr::logf("[nr] small model (%s) but %s: original model", from, missing);
             impl_->network_note = missing;
-            network = NetworkModel::Original;
+            network = NetworkModel::SilverAardwold;
         } else {
-            nr::logf("[nr] %s model (%s)", network == NetworkModel::Small ? experimental ? "small experimental" : "small"
-                                                                         : optimized ? "original optimized" : "original", from);
+            nr::logf("[nr] network %s (%s)", network == NetworkModel::SmallFp8 ? small_fp8_optimized ? "CC_SMALL_FP8_OPTIMIZED" : "CC_SMALL_FP8"
+                                       : optimized ? "CC_SILVER_AARDWOLD_OPTIMIZED" : "CC_SILVER_AARDWOLD", from);
         }
-        if (network != NetworkModel::Small) experimental = false;
+        if (network != NetworkModel::SmallFp8) small_fp8_optimized = false;
     }
     impl_->network = network;
-    impl_->experimental = experimental;
+    impl_->small_fp8_optimized = small_fp8_optimized;
     impl_->optimized = optimized;
-    impl_->post_blend_scale = network == NetworkModel::Small ? kPostBlendScaleSmall : kPostBlendScale;
+    impl_->post_blend_scale = network == NetworkModel::SmallFp8 ? kPostBlendScaleSmallFp8 : kPostBlendScale;
     // [Network] Motion Without Depth = 1, the default: the pre block reads each pixel's own motion vector, as NVIDIA's
     // DLLs (310.8, 310.9) do - their host never binds the depth, so the kernel's nearest-of-five depth pick never runs
     // there (measured on an RTX 5090); it is also the closer and steadier one at moving edges (edge band vs NVIDIA,
@@ -2488,7 +2584,7 @@ Runtime::Runtime(const HostDevice& host, const RuntimeConfig& config, const Cont
     s.ctx.require_matrix_config();
 #if NR_INT4
     // CC_SILVER_AARDWOLD_OPTIMIZED's level of optimized layers (the caller's choice - the in-game switch - over
-    // DLSSNR_INT4 over dlssnr-amd.ini [Network] OptimizedLayers; none of them: Ultra Performance). Balanced, Performance and Ultra
+    // DLSSNR_INT4 over dlssnr-amd.ini [CC_SILVER_AARDWOLD_OPTIMIZED] Layers; none of them: Ultra Performance). Balanced, Performance and Ultra
     // Performance run int4 layers; installed, they need their data directory (int4/, int4-performance/, int4-ultra/:
     // shaders, quantisers, settings.txt), the int4 weights (aco-cache/dlssnr-optimized-int4.nrb, which the host makes at
     // first use with make_int4_weights; one file for the three:
@@ -2502,25 +2598,38 @@ Runtime::Runtime(const HostDevice& host, const RuntimeConfig& config, const Cont
 #endif
     if (int4_env.empty()) if (const char* e = std::getenv("DLSSNR_INT4")) int4_env = e;
     const char* int4_from = config.layers >= 0 ? "switch" : int4_env.empty() ? "dlssnr-amd.ini" : "DLSSNR_INT4";
-    int level = config.layers >= 0 ? config.layers : nr::optimized_layers_value(int4_env);
+    int level = config.layers >= 0 ? config.layers : nr::layers_value(int4_env);
     if (config.layers < 0 && int4_env.empty()) {
-        // no OptimizedLayers: Ultra Performance (nr_ini_int4.hpp) - but only an installed tree has int4 data; a development
+        // no Layers: Ultra Performance (nr_ini_int4.hpp) - but only an installed tree has int4 data; a development
         // tree stays at Quality
-        const int iv = nr::ini_optimized_layers((data.parent_path() / "dlssnr-amd.ini").string());
+        const int iv = nr::ini_layers((data.parent_path() / "dlssnr-amd.ini").string(), "cc_silver_aardwold_optimized");
         level = iv >= 0 ? iv : installed ? nr::kLayersDefault : nr::kLayersQuality;
     }
     if (level < 0) level = nr::kLayersQuality;   // DLSSNR_INT4 neither a level nor a level's word
+    // Local patch: Ultra Performance's plain fswin256 carries the int4 QKV products (int4-ultra/shaders/int4-qkv.txt),
+    // whose tables only the encoder's C=256 layers have; the decoder's C=256 layers stay off it only inside their
+    // persistent run. Without C=256 runs (NR_NO_PERSIST, NR_PERSIST_LEVELS) nr_graph's int4 QKV guard refuses the
+    // build, so those run at Performance.
+    if (level == nr::kLayersUltra) {
+        const char* np = std::getenv("NR_NO_PERSIST");
+        const char* pl = std::getenv("NR_PERSIST_LEVELS");
+        if ((np && *np) || (pl && *pl && !std::strstr(pl, "256"))) {
+            nr::logf("[nr] optimized layers ultra performance need the C=256 persistent runs, off here (%s): performance",
+                     np && *np ? "NR_NO_PERSIST" : "NR_PERSIST_LEVELS");
+            level = nr::kLayersPerformance;
+        }
+    }
     // What the build reads for int4 (nr_build_cfg.hpp): installed, only this map - empty without int4 layers, so
     // nothing in the environment reaches it; a development tree keeps reading the environment.
     std::map<std::string, std::string> int4_cfg;
-    const std::filesystem::path i4root = data / (level == nr::kLayersPerformance ? "int4-performance"
-                                                 : level == nr::kLayersUltra ? "int4-ultra" : "int4");
-    const std::filesystem::path i4weights = data / "aco-cache" / "dlssnr-optimized-int4.nrb";   // the host makes it
+    std::filesystem::path i4root = data / (level == nr::kLayersPerformance ? "int4-performance"
+                                           : level == nr::kLayersUltra ? "int4-ultra" : "int4");
+    std::filesystem::path i4weights = data / "aco-cache" / "dlssnr-optimized-int4.nrb";   // the host makes it
     if (level >= nr::kLayersBalanced && (optimized || !installed)) {
         std::error_code ec;
         const std::string incomplete = "dlssnr-amd/" + i4root.filename().string() + "/ is incomplete";
         const std::string no_weights = "their weights are missing";
-        const char* missing = network == NetworkModel::Small ? "the small model has no int4 layers"
+        const char* missing = network == NetworkModel::SmallFp8 ? "the small model has no int4 layers"
             : !installed ? "not an installed tree"
             : !std::filesystem::is_directory(i4root / "shaders" / "temporal", ec) || !std::filesystem::is_directory(i4root / "vit", ec) ||
                       !std::filesystem::is_regular_file(i4root / "settings.txt", ec) ? incomplete.c_str()
@@ -2549,6 +2658,74 @@ Runtime::Runtime(const HostDevice& host, const RuntimeConfig& config, const Cont
     impl_->int4 = int4;
     impl_->layers = int4 ? level : nr::kLayersQuality;
 #endif
+    // CC_SMALL_FP8_OPTIMIZED's level (the caller's choice - the in-game switch - over dlssnr-amd.ini
+    // [CC_SMALL_FP8_OPTIMIZED] Layers; none of them: Quality), as upstream's: Performance runs its own shaders
+    // (aco/small-optimized-performance/: the fixed-attention pre block, the ViT's pooled keys on 4K-class frames) and the
+    // "performance/" entries of its weights; its shaders missing: Quality. Ultra Performance: Performance's weights
+    // with the ViT's int4 layers - aco/small-optimized-ultra/ (shaders, tables, settings.txt; vit-sink/ for the
+    // 1440p-class frames), the int4 weights the host makes at first use (aco-cache/dlssnr-small-optimized-int4.nrb,
+    // -int4-sink.nrb) and pipeline binaries; anything missing: Performance, and the log says why.
+    const std::filesystem::path sroot = data / "aco" / "small-optimized-performance";
+    if (small_fp8_optimized) {
+        int lv = config.layers;
+        if (lv < 0) {
+            const int iv = nr::ini_layers((data.parent_path() / "dlssnr-amd.ini").string(), "cc_small_fp8_optimized");
+            lv = iv >= 0 ? iv : nr::kSmallFp8LayersDefault;
+        }
+        const int want = nr::network_with_layers(nr::kSmallFp8Optimized, lv);
+        bool perf = want != nr::kSmallFp8Optimized, ultra = want == nr::kSmallFp8OptimizedUltra;
+        std::error_code ec;
+        if (perf && (!std::filesystem::is_regular_file(sroot / "shaders" / "vit-kv-pool.txt", ec) ||
+                     !std::filesystem::is_directory(sroot / "shaders" / "temporal", ec))) {
+            nr::logf("[nr] CC_SMALL_FP8_OPTIMIZED (layers: performance) requested but dlssnr-amd/aco/small-optimized-performance/ "
+                     "is incomplete: quality");
+            impl_->network_note = "dlssnr-amd/aco/small-optimized-performance/ is incomplete";
+            perf = ultra = false;
+        }
+#if NR_INT4
+        if (ultra) {
+            const std::filesystem::path uroot = data / "aco" / "small-optimized-ultra",
+                                        uweights = data / "aco-cache" / "dlssnr-small-optimized-int4.nrb";
+            const char* missing = !installed ? "not an installed tree"
+                : !std::filesystem::is_directory(uroot / "shaders" / "temporal", ec) || !std::filesystem::is_directory(uroot / "vit", ec) ||
+                          !std::filesystem::is_regular_file(uroot / "settings.txt", ec) ? "dlssnr-amd/aco/small-optimized-ultra/ is incomplete"
+                : !std::filesystem::is_regular_file(uweights, ec) ? "its int4 weights are missing"
+                : nr::binary::directory().empty() || !nr::binary::enabled(host.device) ? "ACO Mode is off or pipeline binaries are unavailable"
+                : !std::filesystem::is_directory(std::filesystem::path(aco) / "int4/records", ec) ? "the ACO INT4 records are missing"
+                : nullptr;
+            if (missing) {
+                nr::logf("[nr] CC_SMALL_FP8_OPTIMIZED (layers: ultra performance) requested but %s: performance", missing);
+                impl_->network_note = missing;
+                ultra = false;
+            } else {
+                int4 = true; i4root = uroot; i4weights = uweights;
+                int4_cfg.clear();
+                int4_cfg["NR_I4_DIR"] = (i4root / "vit").string();
+                int4_cfg["NR_I4_WEIGHTS"] = i4weights.string();
+                // at rasters padded only from the image's edge (1440p class) the later ViT blocks' own tables and weights
+                // (nr_graph.cpp g_vit_sink); without them the int4 layers stay off there and Performance runs
+                const std::filesystem::path sweights = data / "aco-cache" / "dlssnr-small-optimized-int4-sink.nrb";
+                if (std::filesystem::is_directory(i4root / "vit-sink", ec) && std::filesystem::is_regular_file(sweights, ec)) {
+                    int4_cfg["NR_I4_DIR_SINK"] = (i4root / "vit-sink").string();
+                    int4_cfg["NR_I4_WEIGHTS_SINK"] = sweights.string();
+                } else {
+                    nr::logf("[nr] CC_SMALL_FP8_OPTIMIZED ultra performance: no int4 weights for 1440p-class frames: Performance there");
+                }
+                std::filesystem::create_directories(i4root / "pipeline-binaries", ec);
+                if (!ec) int4_cfg["NR_I4_CACHE"] = (i4root / "pipeline-binaries").string();
+                const auto t = slurp((i4root / "settings.txt").string());
+                nr::int4_settings(std::string(t.begin(), t.end()), int4_cfg);
+            }
+        }
+        impl_->int4 = int4;
+#else
+        ultra = false;
+#endif
+        nr::logf("[nr] CC_SMALL_FP8_OPTIMIZED (layers: %s)", ultra ? "ultra performance" : perf ? "performance" : "quality");
+        impl_->small_fp8_performance = perf;
+        impl_->small_fp8_ultra = ultra;
+        impl_->layers = ultra ? nr::kLayersUltra : perf ? nr::kLayersPerformance : nr::kLayersQuality;
+    }
     // Where the pass's own cost is measured. Two queries per ring slot. A queue
     // family is allowed to report no timestamp bits - then there is no pool, and
     // every accessor answers zero rather than a number made up from a clock.
@@ -2576,11 +2753,14 @@ Runtime::Runtime(const HostDevice& host, const RuntimeConfig& config, const Cont
         "--host-boundary", arena_reuse() ? "--reuse" : "--no-reuse", "--source-width", std::to_string(mw),
         "--source-height", std::to_string(mh), "--accumulation", config.accumulation,
         "--pipeline-cache", (installed ? data / arch_cache(config.arch) : root / "dlssnr-amd.pipelinecache").string()};
-    if (experimental || optimized) {   // their own shaders (ACO SPIR-V: kept with ACO on) and pipeline caches
+    if (small_fp8_optimized || optimized) {   // their own shaders (ACO SPIR-V: kept with ACO on) and pipeline caches
+        const std::filesystem::path own = small_fp8_optimized ? impl_->small_fp8_performance ? sroot : xroot : oroot;
+        const char* cache = small_fp8_optimized ? impl_->small_fp8_performance ? "pipeline-small-optimized-performance.nrb"
+                                                                               : "pipeline-small-optimized.nrb"
+                                                : "pipeline-optimized.nrb";
         for (size_t i = 0; i + 1 < arguments.size(); ++i) {
-            if (arguments[i] == "--spv-dir") arguments[i + 1] = ((experimental ? xroot : oroot) / "shaders").string();
-            if (arguments[i] == "--pipeline-cache")
-                arguments[i + 1] = (data / "aco-cache" / (experimental ? "pipeline-experimental.nrb" : "pipeline-optimized.nrb")).string();
+            if (arguments[i] == "--spv-dir") arguments[i + 1] = (own / "shaders").string();
+            if (arguments[i] == "--pipeline-cache") arguments[i + 1] = (data / "aco-cache" / cache).string();
         }
         arguments.push_back("--spv-dir-aco");
     }
@@ -2601,13 +2781,15 @@ Runtime::Runtime(const HostDevice& host, const RuntimeConfig& config, const Cont
     const bool perf_pack = false;
 #endif
     if (installed) {
-        const auto pack = experimental ? data / "aco-cache" / "dlssnr-small-experimental.nrb"
+        const auto pack = small_fp8_optimized ? data / "aco-cache" / "dlssnr-small-optimized.nrb"
                           : optimized ? data / "aco-cache" / "dlssnr-optimized.nrb"
-                          : data / (network == NetworkModel::Small ? "dlssnr-small.bin" : "dlssnr.bin");
+                          : data / (network == NetworkModel::SmallFp8 ? "dlssnr-small.bin" : "dlssnr.bin");
         if (!std::filesystem::is_regular_file(pack))
             throw std::runtime_error("missing " + pack.string() + " (run install.ps1 again)");
         arguments.push_back("--model-pack"); arguments.push_back(pack.string());
-        if (optimized && perf_pack) { arguments.push_back("--model-pack-variant"); arguments.push_back("performance"); }
+        if ((optimized && perf_pack) || (small_fp8_optimized && impl_->small_fp8_performance)) {
+            arguments.push_back("--model-pack-variant"); arguments.push_back("performance");
+        }
     }
     // One pass at the frame's own extent, not linear: every kernel only samples
     // the input image, so it can be the frame's own format filled by a copy.
@@ -3004,6 +3186,12 @@ Runtime::Runtime(const HostDevice& host, const RuntimeConfig& config, const Cont
                                  {s.act.handle, s.act.handle, s.wgt.handle, s.wgt.handle, s.wgt.handle},
                                  impl_->graph_post->push_range, {&s.surf0, &s.surf1, &s.tex_in});
         impl_->style_grade = true;
+        const std::filesystem::path accel_spv = grade_spv.parent_path() / "g_fswinimagepost32_grade_accel.spv";
+        impl_->style_grade_accel = std::filesystem::exists(accel_spv);
+        if (impl_->style_grade_accel)
+            impl_->post_grade_accel.create(s.ctx, accel_spv.string(),
+                                           {s.act.handle, s.act.handle, s.wgt.handle, s.wgt.handle, s.wgt.handle},
+                                           impl_->graph_post->push_range, {&s.surf0, &s.surf1, &s.tex_in});
     }
     if (temporal_config.enable) {
         auto& t = impl_->temporal;
@@ -3013,7 +3201,8 @@ Runtime::Runtime(const HostDevice& host, const RuntimeConfig& config, const Cont
             ? (!aco.empty() && !gfx11_slim ? std::filesystem::path(aco) / "shaders/temporal"
                : installed ? native_shaders / "temporal" : root / "build/windows/rdna4/network/temporal")
             : std::filesystem::path(temporal_config.shaders));
-        if (experimental) shaders = std::filesystem::canonical(xroot / "shaders" / "temporal");
+        if (small_fp8_optimized)
+            shaders = std::filesystem::canonical((impl_->small_fp8_performance ? sroot : xroot) / "shaders" / "temporal");
         if (optimized) shaders = std::filesystem::canonical(oroot / "shaders" / "temporal");
 #if NR_INT4
         // with the int4 layers, the temporal pre/post variants built with their network's defines: int4/shaders/temporal
@@ -3184,6 +3373,13 @@ Runtime::Runtime(const HostDevice& host, const RuntimeConfig& config, const Cont
                          t.params.handle},
                         sizeof(PushFSwin) + sizeof(PushUps) + sizeof(PushImageTail), post_images);
             else impl_->style_grade = false;
+            if (impl_->style_grade && impl_->style_grade_accel && std::filesystem::exists(shaders / (post_name + "_grade_accel.spv")))
+                (t.pingpong ? t.post_grade_accel_pp[c] : t.post_grade_accel).create(s.ctx,
+                        (shaders / (post_name + "_grade_accel.spv")).string(),
+                        {s.act.handle, s.act.handle, s.wgt.handle, s.wgt.handle, s.wgt.handle,
+                         t.params.handle},
+                        sizeof(PushFSwin) + sizeof(PushUps) + sizeof(PushImageTail), post_images);
+            else impl_->style_grade_accel = false;
         }
         t.history_strength = temporal_config.history_strength;
         t.enabled = true;
@@ -3560,31 +3756,34 @@ bool Runtime::stale() const {
 uint32_t Runtime::model_width() const { return impl_->mw; }
 uint32_t Runtime::model_height() const { return impl_->mh; }
 NetworkModel Runtime::network() const { return impl_->network; }
-bool Runtime::experimental() const { return impl_->experimental; }
+bool Runtime::small_fp8_optimized() const { return impl_->small_fp8_optimized; }
 bool Runtime::optimized() const { return impl_->optimized; }
 #if NR_INT4
 bool Runtime::int4() const { return impl_->int4; }
-int Runtime::layers() const { return impl_->layers; }
 #endif
+int Runtime::layers() const { return impl_->layers; }
 
 #if NR_INT4
 // Local patch 34: windows/src/tools/nr_int4_weights.cpp's run inside the process, for a host that makes the int4
 // weights at first use instead of an installer: the graph build up to the int4 weights (no GPU work), under the build
 // lock (the graph's globals).
 bool make_int4_weights(const std::filesystem::path& pack, const std::filesystem::path& i4, const std::filesystem::path& out,
-                       std::string* why) try {
+                       std::string* why, bool small_fp8, bool sink) try {
     std::map<std::string, std::string> cfg;
-    cfg["NR_I4_DIR"] = (i4 / "vit").string();
+    cfg["NR_I4_DIR"] = (i4 / (sink ? "vit-sink" : "vit")).string();
     if (std::filesystem::is_directory(i4 / "swin")) cfg["NR_SWI4_DIR"] = (i4 / "swin").string();
     const auto t = slurp((i4 / "settings.txt").string());
     if (t.empty()) throw std::runtime_error("missing " + (i4 / "settings.txt").string());
     nr::int4_settings(std::string(t.begin(), t.end()), cfg);
-    const auto native = make_native_plan(1920, 1080, NetworkModel::Original);   // the matrices do not depend on the extent
+    // the matrices do not depend on the extent; CC_SMALL_FP8_OPTIMIZED's at 3840x2160, where NR_I4_DIR is read
+    const uint32_t w = small_fp8 ? 3840 : 1920, h = small_fp8 ? 2160 : 1080;
+    const auto native = make_native_plan(w, h, small_fp8 ? NetworkModel::SmallFp8 : NetworkModel::SilverAardwold);
     std::istringstream plan_stream(native.text);
     const auto plan = parse_plan(plan_stream);
     std::vector<std::string> a = {"nr_runtime", "--plan", "compiled native descriptor",
         "--unpacked", (pack.parent_path() / "model").string(), "--spv-dir", (i4 / "shaders").string(),
-        "--host-boundary", "--no-reuse", "--source-width", "1920", "--source-height", "1080", "--accumulation", "fp32",
+        "--host-boundary", "--no-reuse", "--source-width", std::to_string(w), "--source-height", std::to_string(h),
+        "--accumulation", "fp32",
         "--model-pack", pack.string(), "--int4-weights-out", out.string()};
     std::vector<char*> av;
     for (auto& x : a) av.push_back(x.data());
@@ -3601,6 +3800,11 @@ bool make_int4_weights(const std::filesystem::path& pack, const std::filesystem:
 #endif
 
 void Runtime::set_style_grade(bool on) { impl_->style_grade_on = on; }
+void Runtime::set_style_grade_acceleration(bool on) { impl_->style_grade_accel_on = on; }
+bool Runtime::style_grade_active() const { return impl_->style_grade && impl_->style_grade_on; }
+bool Runtime::style_grade_accelerated() const {
+    return impl_->style_grade && impl_->style_grade_on && impl_->style_grade_accel && impl_->style_grade_accel_on;
+}
 
 void Runtime::set_white_point(float v) {
     if (impl_->linear) impl_->white_point = v > 1e-4f ? v : 1e-4f;
@@ -3803,7 +4007,9 @@ ControlMaskResult Runtime::record_all(VkCommandBuffer cmd, const ColourFrame& fr
         if (impl_->first_transitions.empty()) impl_->first_transitions = s.ctx.pending;
         s.ctx.pending.clear();
     }
-    // The resize path: the network memory made ready for this runtime's plan when another one used it last.
+    // The resize path: the network memory made ready for this runtime's plan when another one used it last (and
+    // after a wait ran out, zeroed again: Impl::recover_read).
+    impl_->recover_read();
     s.retarget(cmd);
     impl_->controls(effective);
     impl_->check_read();
@@ -4295,6 +4501,24 @@ ControlMaskResult Runtime::record_all(VkCommandBuffer cmd, const ColourFrame& fr
         copy_general(fs->history, t.hist(t.hcur));
         impl_->bound_feature = temporal->feature;
     }
+    // EngineFrame::history: the caller's history for this run, into the image this recording reads (upstream 0.0.9).
+    if (engine && engine->history.image && fs && gate) {
+        nrvk::Context::Image& dst = t.hist(t.hcur);
+        barrier(cmd, engine->history.image, VK_IMAGE_LAYOUT_GENERAL, VK_IMAGE_LAYOUT_GENERAL, VK_PIPELINE_STAGE_ALL_COMMANDS_BIT,
+                VK_ACCESS_MEMORY_WRITE_BIT, VK_PIPELINE_STAGE_TRANSFER_BIT, VK_ACCESS_TRANSFER_READ_BIT);
+        barrier(cmd, dst.handle, VK_IMAGE_LAYOUT_GENERAL, VK_IMAGE_LAYOUT_GENERAL, VK_PIPELINE_STAGE_ALL_COMMANDS_BIT,
+                VK_ACCESS_MEMORY_READ_BIT | VK_ACCESS_MEMORY_WRITE_BIT, VK_PIPELINE_STAGE_TRANSFER_BIT,
+                VK_ACCESS_TRANSFER_WRITE_BIT);
+        VkImageBlit b{};
+        b.srcSubresource = b.dstSubresource = {VK_IMAGE_ASPECT_COLOR_BIT, 0, 0, 1};
+        b.srcOffsets[1] = {int32_t(engine->history.width), int32_t(engine->history.height), 1};
+        b.dstOffsets[1] = {int32_t(dst.w), int32_t(dst.h), 1};
+        nrvk::blit(s.ctx.physical, s.ctx.device, cmd, engine->history.image, engine->history.format, VK_IMAGE_LAYOUT_GENERAL,
+                   dst.handle, dst.format, VK_IMAGE_LAYOUT_GENERAL, 1, &b, VK_FILTER_NEAREST);
+        barrier(cmd, dst.handle, VK_IMAGE_LAYOUT_GENERAL, VK_IMAGE_LAYOUT_GENERAL, VK_PIPELINE_STAGE_TRANSFER_BIT,
+                VK_ACCESS_TRANSFER_WRITE_BIT, VK_PIPELINE_STAGE_ALL_COMMANDS_BIT,
+                VK_ACCESS_MEMORY_READ_BIT | VK_ACCESS_MEMORY_WRITE_BIT);
+    }
     // The passes. Pass k > 0 takes pass k-1's answer (surf0, the blended
     // output) as its colour, the same motion and depth, and its own history:
     // store[k] is copied into the bound history image before the pass and
@@ -4302,6 +4526,26 @@ ControlMaskResult Runtime::record_all(VkCommandBuffer cmd, const ColourFrame& fr
     // history round trip is the single copy it always was.
     const bool estimate = passes == 3 && c.pass3_estimate && impl_->predict_apply.device;
     impl_->first_written = false;
+    if (!impl_->spin_test.tried) {
+        auto& st = impl_->spin_test;
+        st.tried = true;
+        if (const char* e = std::getenv("NR_TEST_SPIN_CAP")) st.cap = uint32_t(std::strtoul(e, nullptr, 0));
+        long run = -1;
+        if (const char* e = std::getenv("NR_TEST_GIVE_UP")) {
+            char* end = nullptr;
+            st.give_up = std::strtoull(e, &end, 0);
+            if (end && *end == ':') run = std::strtol(end + 1, nullptr, 0);
+        }
+        for (size_t i = 0, k = 0; i < s.disp.size(); ++i)
+            if (is_persist_kern(s.disp[i].kern) && (run < 0 || long(k++) == run)) st.disp = i;
+        st.on = st.cap != ~0u || st.give_up != ~0ull;
+        if (st.on)
+            nr::logf("[nr] test: persistent-run poll budget capped at %u; recording %lld gives up in dispatch %lld (%s)",
+                     st.cap, st.give_up == ~0ull ? -1ll : (long long)st.give_up,
+                     st.disp == ~size_t(0) ? -1ll : (long long)st.disp,
+                     st.disp < s.disp.size() ? s.disp[st.disp].kern.c_str() : "none");
+    }
+    const bool spin_test = impl_->spin_test.on && s.steps.size() == s.disp.size();
     for (uint32_t pass = 0; pass < passes; ++pass) {
         if (pass == 2 && estimate) {
             // The third pass from the first two (runtime_predict_*.comp); its timestamps bracket the estimate, so
@@ -4403,6 +4647,17 @@ ControlMaskResult Runtime::record_all(VkCommandBuffer cmd, const ColourFrame& fr
             if (pass > 0 && pass < impl_->pass_push.size() &&
                 i < impl_->pass_push[pass].size() && !impl_->pass_push[pass][i].empty())
                 push = impl_->pass_push[pass][i].data();
+            std::array<uint8_t, 64> spin_push;
+            if (spin_test && pass == 0 && i < s.disp.size() && is_persist_kern(s.disp[i].kern) &&
+                step.push_bytes >= 16 && step.push_bytes <= spin_push.size()) {
+                const auto& st = impl_->spin_test;
+                std::memcpy(spin_push.data(), push, step.push_bytes);
+                uint32_t spin;
+                std::memcpy(&spin, spin_push.data() + 12, 4);
+                spin = impl_->recordings == st.give_up && i == st.disp ? 0u : std::min(spin, st.cap);
+                std::memcpy(spin_push.data() + 12, &spin, 4);
+                push = spin_push.data();
+            }
             // A Style in the post block's push (bits 28-29, set only when the grade pipelines exist): its grade
             // twin, over the set the plain one would bind.
             if (impl_->style_grade && step.k == impl_->graph_post) {
@@ -4414,6 +4669,11 @@ ControlMaskResult Runtime::record_all(VkCommandBuffer cmd, const ColourFrame& fr
                     else if (use == &t.post) use = &t.post_grade;
                     else if (use == &t.post_pp[0] || use == &t.post_pp[1]) use = &t.post_grade_pp[use - t.post_pp];
                     else throw std::runtime_error("Style grade: no grade pipeline for this post block");
+                    if (impl_->style_grade_accel && impl_->style_grade_accel_on) {
+                        if (use == &impl_->post_grade) use = &impl_->post_grade_accel;
+                        else if (use == &t.post_grade) use = &t.post_grade_accel;
+                        else use = &t.post_grade_accel_pp[use - t.post_grade_pp];
+                    }
                 }
             }
             // This frame's noise seed, computed in the shader: the precomputed
@@ -4526,6 +4786,7 @@ ControlMaskResult Runtime::record_all(VkCommandBuffer cmd, const ColourFrame& fr
         if (history_consumed) *history_consumed = gate;
     }
     impl_->check_record(cmd);
+    impl_->recover_record(cmd);
     // Retired features, destroyed once enough recordings have gone by that the
     // submission holding their last use cannot still be executing.
     ++impl_->recordings;

@@ -41,7 +41,7 @@
 #include <d3d12.h>
 #include <winternl.h> // NTSTATUS, for d3dkmthk.h
 #include <d3dkmthk.h> // D3DKMTQueryVideoMemoryInfo, for the VRAM check (VideoMemory)
-#include <bcrypt.h>   // SHA-256, for MakeExperimentalWeights
+#include <bcrypt.h>   // SHA-256, for MakeWeights
 #define VK_USE_PLATFORM_WIN32_KHR
 #include <vulkan/vulkan.h>
 
@@ -667,6 +667,8 @@ struct SessionControls
     bool styleGrade = true;  // Runtime::set_style_grade
     bool historyF16 = true;  // RuntimeConfig::history_f16 (MochizukiNrControls::history_precision)
     uint32_t optimizedLayers = 3; // RuntimeConfig::layers (MochizukiNrControls::optimized_layers)
+    uint32_t smallLayers = 0;     // RuntimeConfig::layers for CC_SMALL_FP8_OPTIMIZED (small_optimized_layers)
+    bool styleGradeAccel = true;  // Runtime::set_style_grade_acceleration
 };
 
 void DefaultControls(MochizukiNrControls& c)
@@ -701,6 +703,8 @@ void DefaultControls(MochizukiNrControls& c)
     c.history_precision = 16;
     c.preprocess_inverse = 1;
     c.optimized_layers = 3;
+    c.small_optimized_layers = 0;
+    c.style_grade_accel = 1;
 #define RDX_F(member, field, def, low, high) c.member = def;
 #define RDX_U RDX_F
 #define RDX_B RDX_F
@@ -754,6 +758,8 @@ SessionControls Sanitise(const MochizukiNrControls& c)
     out.styleGrade = c.style_grade != 0;
     out.historyF16 = c.history_precision != 32;
     out.optimizedLayers = std::min(c.optimized_layers, 3u);
+    out.smallLayers = std::min(c.small_optimized_layers, 3u);
+    out.styleGradeAccel = c.style_grade_accel != 0;
     prep.inverse = c.preprocess_inverse != 0;
 #define RDX_F(member, field, def, low, high) out.reno.field = San(c.member, low, high, def);
 #define RDX_U(member, field, def, low, high) out.reno.field = std::clamp(c.member, uint32_t(low), uint32_t(high));
@@ -762,6 +768,9 @@ SessionControls Sanitise(const MochizukiNrControls& c)
 #undef RDX_F
 #undef RDX_U
 #undef RDX_B
+    // The stage's 0.0.9 numbering: 0 Interleaved, 1 Extrapolation .. 4 Edit strength; the keys keep 0 Extrapolation
+    // .. 3 Edit strength and add Interleaved as 4.
+    out.reno.fast_method = out.reno.fast_method == 4u ? 0u : out.reno.fast_method + 1u;
     // The stage's 0.0.8.3 numbering: 0 Off, 1 and 2 as before, 3 Auto; the keys keep 0 Auto (and offer Off as 3).
     for (uint32_t* v : { &out.reno.sdr_black_restore, &out.reno.display_pedestal })
         *v = *v == 0 ? 3u : *v == 3 ? 0u : *v;
@@ -1770,6 +1779,7 @@ struct Job
     nr::renodx::Settings reno;        // for a network in the RenoDX stage (ProductRuntime::reno), in place of controls
     float renoExposure = 0.f;         // the game's exposure (MochizukiNrSetExposure), 0 for none
     bool styleGrade = true;           // set on the runtime before the frame is recorded
+    bool styleGradeAccel = true;
 };
 
 // The handle PrepareFrame hands out for job generation gen: odd, so never null and never a pointer.
@@ -1981,13 +1991,74 @@ static bool MakeWeights(const char* what, const std::filesystem::path& model, co
     return true;
 }
 
-// CC_SMALL_FP8_EXPERIMENTAL's weights: dlssnr-small.bin with aco\experimental's difference.
-static bool MakeExperimentalWeights()
+// An optimized network's int4 weights from its FP8 pack, made by the core's own decoder with `tables`' quantisation
+// tables (upstream's install.ps1 runs dlssnr-int4-weights.exe the same way) and kept in aco-cache once their SHA-256 is
+// the one in `hash`. False, with the reason logged.
+static bool MakeInt4Weights(const char* what, const std::filesystem::path& pack, const std::filesystem::path& tables,
+                            const std::filesystem::path& hash, const std::filesystem::path& out, bool smallFp8 = false,
+                            bool sink = false)
 {
-    const std::filesystem::path data = std::filesystem::path(DataDirectory()) / L"dlssnr-amd";
-    return MakeWeights("CC_SMALL_FP8_EXPERIMENTAL", data / L"dlssnr-small.bin", data / L"aco" / L"experimental",
-                       L"dlssnr-small-experimental.delta", L"dlssnr-small-experimental.sha256",
-                       data / L"aco-cache" / L"dlssnr-small-experimental.nrb");
+    namespace fs = std::filesystem;
+    std::error_code ec;
+    if (fs::is_regular_file(out, ec))
+        return true;
+    const fs::path tmp = out.wstring() + L".tmp";
+    const auto t0 = std::chrono::steady_clock::now();
+    std::string why;
+    if (nr::make_int4_weights(pack, tables, tmp, &why, smallFp8, sink))
+    {
+        const std::vector<uint8_t> made = ReadWhole(tmp), wanted = ReadWhole(hash);
+        const std::string hex = made.empty() ? std::string() : Sha256Hex(made);
+        if (hex.empty())
+            why = "could not read them back";
+        else if (wanted.size() < 64 || hex.compare(0, 64, reinterpret_cast<const char*>(wanted.data()), 64))
+            why = "SHA-256 " + hex + ", not the one in " + hash.parent_path().filename().string();
+    }
+    if (why.empty())
+    {
+        fs::rename(tmp, out, ec);
+        if (ec)
+            why = "could not write them in aco-cache";
+    }
+    if (!why.empty())
+    {
+        fs::remove(tmp, ec);
+        nr::logf("[mochizuki] %s's int4 weights: %s", what, why.c_str());
+        return false;
+    }
+    nr::logf("[mochizuki] %s's int4 weights made in %.1f s", what,
+             std::chrono::duration<double>(std::chrono::steady_clock::now() - t0).count());
+    return true;
+}
+
+// CC_SMALL_FP8_OPTIMIZED's weights (CC_SMALL_FP8_EXPERIMENTAL's successor, upstream 0.1.0): dlssnr-small.bin with
+// aco\small-optimized's difference (its "performance/" entries added for Performance and Ultra Performance). At Ultra
+// Performance (`layers` 3) also its ViT int4 weights, from those with aco\small-optimized-ultra's tables, and the ones of
+// the 1440p-class frames (vit-sink); `layers` drops to Performance when the int4 ones cannot be made. False when the FP8
+// weights cannot be made (the core then builds CC_SMALL_FP8).
+static bool MakeSmallOptimizedWeights(int& layers)
+{
+    namespace fs = std::filesystem;
+    const fs::path data = fs::path(DataDirectory()) / L"dlssnr-amd", xroot = data / L"aco" / L"small-optimized";
+    const fs::path pack = data / L"aco-cache" / L"dlssnr-small-optimized.nrb";
+    if (!MakeWeights("CC_SMALL_FP8_OPTIMIZED", data / L"dlssnr-small.bin", xroot, L"CC_SMALL_FP8_OPTIMIZED.delta",
+                     L"CC_SMALL_FP8_OPTIMIZED.bin.sha256", pack))
+        return false;
+    if (layers < 3)
+        return true;
+    const fs::path uroot = data / L"aco" / L"small-optimized-ultra";
+    if (!MakeInt4Weights("CC_SMALL_FP8_OPTIMIZED", pack, uroot, uroot / L"CC_SMALL_FP8_OPTIMIZED_INT4.bin.sha256",
+                         data / L"aco-cache" / L"dlssnr-small-optimized-int4.nrb", true))
+    {
+        nr::logf("[mochizuki] CC_SMALL_FP8_OPTIMIZED runs at Performance instead of Ultra Performance");
+        layers = 2;
+        return true;
+    }
+    // without these the core runs Performance at the 1440p-class extents and says so
+    MakeInt4Weights("CC_SMALL_FP8_OPTIMIZED (1440p class)", pack, uroot,
+                    uroot / L"CC_SMALL_FP8_OPTIMIZED_INT4_SINK.bin.sha256",
+                    data / L"aco-cache" / L"dlssnr-small-optimized-int4-sink.nrb", true, true);
+    return true;
 }
 
 // CC_SILVER_AARDWOLD_OPTIMIZED's weights: dlssnr.bin with aco\optimized's difference (its "performance/" entries added for
@@ -3580,7 +3651,7 @@ struct Session
         infoModelHeight = runtime->model_height();
         infoMaxPasses = net.maxPasses;
         infoReno = runtime->reno != nullptr;
-        infoExperimental = runtime->experimental();
+        infoExperimental = runtime->small_fp8_optimized() ? uint32_t(1 + runtime->layers()) : 0u;
         infoOptimized = runtime->optimized() ? uint32_t(1 + runtime->layers()) : 0u;
         infoBuildSeconds = float(buildSeconds);
         if (runtime->model_width() != net.width || runtime->model_height() != net.height || net.maxPasses > 1)
@@ -3603,7 +3674,9 @@ struct Session
     // is running, the last one for this key failed (buildHold) or the VRAM check refuses it; `why` then says why there
     // is none. g is the frame's geometry, `colour` its colour: buffers made for another one are retired before a build,
     // and the build makes the new ones beside the network.
-    bool EnsureNetwork(const NetworkKey& key, const Geometry& g, ID3D12Resource* colour, std::string& why)
+    // `reserve` (Reserve): a refusal is left to the caller, and holds nothing back from the frames.
+    bool EnsureNetwork(const NetworkKey& key, const Geometry& g, ID3D12Resource* colour, std::string& why,
+                       bool reserve = false)
     {
         static const char* const kBuilding = "building the network (the first time takes about half a minute)";
         bool finished = false;
@@ -3645,9 +3718,15 @@ struct Session
         }
         // With a queue of their own for the builds, the frames keep a network for their extent and format meanwhile.
         const bool serve = Serves(key) && vk.buildQueue != vk.queue;
-        // Buffers for another frame go now, unless the frames keep running on them.
+        // Buffers for another frame go now, unless the frames keep running on them; so do the ones a build made for a
+        // frame that came otherwise (a reservation's guess), before the check counts them.
         if (!serve && geometry.width && !(geometry == g))
             RetireGeometry();
+        if (prepared && !(prepared->geometry == g))
+        {
+            prepared->Release(vk.device); // no GPU work has used them
+            prepared.reset();
+        }
         // The network, and the frame's buffers unless they are made already, beside what the frames still hold.
         const UINT64 need = NetworkBytes(key) + (geometry == g ? 0 : FrameBytes(g)) + kVramMarginBytes;
         bool admitted = VramAdmits(need, key.width, key.height, "the network", why, &buildBaseUsage);
@@ -3688,8 +3767,11 @@ struct Session
         }
         if (!admitted)
         {
-            buildHold.Refused(key, why.c_str());
-            NoteError(why.c_str());
+            if (!reserve)
+            {
+                buildHold.Refused(key, why.c_str());
+                NoteError(why.c_str());
+            }
             return false;
         }
         const bool keep = serve && runtime;
@@ -3715,6 +3797,29 @@ struct Session
         StartBuild(std::move(old), oldFinished, std::move(buffers), keep);
         why = kBuilding;
         return keep;
+    }
+
+    // A frame like g before it comes (LMXXF_NR_FRAME_FLAG_RESERVE): its network, and the buffers beside it, are built
+    // now under the usual VRAM check. One line says which; a refusal also logs the check's own line, as a frame's.
+    int32_t Reserve(const NetworkKey& key, const Geometry& g, ID3D12Resource* colour)
+    {
+        std::string why;
+        const bool ready = EnsureNetwork(key, g, colour, why, true);
+        bool started = false;
+        {
+            std::lock_guard lock(buildMutex);
+            started = building;
+        }
+        if (ready || started)
+        {
+            nr::logf("[mochizuki] reserved at start: the network for %ux%u colour DXGI %u, %s", key.width, key.height,
+                     unsigned(g.colourFormat), ready ? "ready" : "building now");
+            return LMXXF_NR_OK;
+        }
+        NoteError(why.c_str());
+        nr::logf("[mochizuki] reserve at start refused for %ux%u; NR starts at its first frame as before", key.width,
+                 key.height);
+        return Fail(LMXXF_NR_UNAVAILABLE, why.c_str());
     }
 
     // The build for buildKey, on the builder thread (Build). `old`, a network no frame uses any more, is freed there
@@ -3745,8 +3850,13 @@ struct Session
             config.arch = vk.arch;
             // The new model goes back to the 310.8 one by itself when dlssnr-small.bin is missing, and logs it.
             config.network = key.original ? 0 : 1;
-            if (key.experimental && !vk.Fp16() && MakeExperimentalWeights())
+            // CC_SMALL_FP8_OPTIMIZED at its level; its weights are made on the builder thread (Build), and the core
+            // falls back by itself without them.
+            if (key.experimental && !vk.Fp16())
+            {
                 config.network = 2;
+                config.layers = int(key.layers);
+            }
             // int4 mixed's successor (upstream 0.0.8.3): CC_SILVER_AARDWOLD_OPTIMIZED at its Optimized layers level; its
             // weights are made on the builder thread (Build), and the core falls back by itself without them. The FP16
             // networks have neither.
@@ -3800,7 +3910,7 @@ struct Session
             nr::logf("[mochizuki] building %s at %ux%u, VkFormat %d%s%s%s",
                      nr::network_label(key.int4 ? nr::network_with_layers(nr::kSilverAardwoldOptimized, int(key.layers))
                                        : key.original     ? nr::kSilverAardwold
-                                       : key.experimental ? nr::kSmallFp8Experimental
+                                       : key.experimental ? nr::network_with_layers(nr::kSmallFp8Optimized, int(key.layers))
                                                           : nr::kSmallFp8),
                      key.width, key.height, int(key.format), key.linear ? ", linear colour" : "", options,
                      keep ? "; the frames keep the current one meanwhile" : "");
@@ -3964,6 +4074,8 @@ struct Session
                 if (abandon)
                     throw std::runtime_error("stopped: the session is being destroyed");
             nr::RuntimeConfig made_config = config;
+            if (config.network == 2 && !MakeSmallOptimizedWeights(made_config.layers))
+                made_config.network = 1;
             if (config.network == 3)
             {
                 bool int4 = config.layers > 0;
@@ -4466,6 +4578,14 @@ struct Session
         sf.motion_scale_x = frame.motion_scale_x;
         sf.motion_scale_y = frame.motion_scale_y;
         sf.preprocess = job.controls.preprocess;
+        // Interleaved's disocclusion test reads the game's depth (the network's own history does not); it grades its
+        // composition as the runtime grades the post block.
+        sf.depth = frame.depth;
+        sf.depth_x = frame.depth_x;
+        sf.depth_y = frame.depth_y;
+        sf.depth_inverted = frame.depth_inverted;
+        sf.style_grade = runtime->style_grade_active();
+        sf.style_grade_accel = runtime->style_grade_accelerated();
         if (job.firstPass)
             sf.first = runtime->first.image;
         // The game's exposure, cleared into the image by this recording, so a later value cannot reach a frame already
@@ -4522,9 +4642,29 @@ struct Session
                 if (ck.skin_structure < 0.f)
                     ck.skin_structure = 1.f;
             }
+            // Interleaved: the history the stage made for this pass (one frame old) and, when it is not the frame's,
+            // the vectors it is read with; `raw` leaves Intensity and the grade to the stage.
+            const nr::renodx::Stage::NetworkMotion nm = runtime->reno->network_motion();
+            if (nm.use)
+            {
+                e.motion = nm.motion;
+                e.motion_scale_x = e.motion_scale_y = 1.f;
+                e.motion_texture_width = nm.motion.width;
+                e.motion_texture_height = nm.motion.height;
+                e.motion_x = e.motion_y = 0;
+            }
+            if (nm.history.image)
+                e.history = nm.history;
+            if (nm.raw)
+            {
+                ck.intensity = 1.f;
+                runtime->set_style_grade(false);
+            }
             if (frame.motion.image)
             {
                 const nr::EngineResult r = runtime->record_engine(c, e, ck);
+                if (nm.raw)
+                    runtime->set_style_grade(job.styleGrade);
                 calls += r.frame.network_dispatches;
                 consumed |= r.history_consumed;
                 return;
@@ -4545,6 +4685,8 @@ struct Session
             vkCmdPipelineBarrier(c, VK_PIPELINE_STAGE_TRANSFER_BIT, VK_PIPELINE_STAGE_ALL_COMMANDS_BIT, 0, 1, &mb, 0,
                                  nullptr, 0, nullptr);
             calls += runtime->record(c, neural, ck, reset).network_dispatches;
+            if (nm.raw)
+                runtime->set_style_grade(job.styleGrade);
         };
         runtime->reno->record(c, sf, network);
         dispatches.store(calls, std::memory_order_relaxed);
@@ -4709,6 +4851,7 @@ struct Session
         runtime->set_history_strength(job.history);
         runtime->set_white_point(job.white);
         runtime->set_style_grade(job.styleGrade);
+        runtime->set_style_grade_acceleration(job.styleGradeAccel);
         bool consumed = false;
         if (motion)
         {
@@ -5063,6 +5206,7 @@ int32_t PrepareFrame(void* context, const LmxxfNrFrameInfo* info, LmxxfNrJob* jo
             // The frame's valid extent: its render subrect, at the top-left of the colour allocation.
             const UINT w = std::min<UINT>(info->color_width, UINT(cd.Width));
             const UINT h = std::min<UINT>(info->color_height, cd.Height);
+            const bool reserve = (info->flags & LMXXF_NR_FRAME_FLAG_RESERVE) != 0;
             Geometry g;
             g.colourFormat = cd.Format;
             // A game that switches its colour between the two float formats (Neverness to Everness, with its phone
@@ -5073,7 +5217,7 @@ int32_t PrepareFrame(void* context, const LmxxfNrFrameInfo* info, LmxxfNrJob* jo
             const bool floatColour =
                 cd.Format == DXGI_FORMAT_R11G11B10_FLOAT || cd.Format == DXGI_FORMAT_R16G16B16A16_FLOAT;
             if (floatColour && !s->floatShared &&
-                (s->floatFormat == DXGI_FORMAT_UNKNOWN ? FloatShared() : s->floatFormat != cd.Format) &&
+                (s->floatFormat == DXGI_FORMAT_UNKNOWN ? FloatShared() : !reserve && s->floatFormat != cd.Format) &&
                 s->Blittable(VK_FORMAT_B10G11R11_UFLOAT_PACK32) && s->Blittable(VK_FORMAT_R16G16B16A16_SFLOAT))
             {
                 s->floatShared = true;
@@ -5086,7 +5230,7 @@ int32_t PrepareFrame(void* context, const LmxxfNrFrameInfo* info, LmxxfNrJob* jo
                     nr::logf("[mochizuki] the colour switches between float formats: one RGBA16F network for both");
                 }
             }
-            if (floatColour)
+            if (floatColour && !reserve) // a reservation's format is a guess, not a switch
                 s->floatFormat = cd.Format;
             const VkFormat netVk = floatColour && s->floatShared ? VK_FORMAT_R16G16B16A16_SFLOAT : cf.vk;
             if (netVk != cf.vk)
@@ -5130,8 +5274,8 @@ int32_t PrepareFrame(void* context, const LmxxfNrFrameInfo* info, LmxxfNrJob* jo
             nr::Controls model;
             float history = 1.f, white = 1.f;
             uint32_t linearMode = 0, maxPassesSetting = 0, drsMode = 0;
-            bool renodx = false, styleGrade = true, historyF16 = true;
-            uint32_t optimizedLayers = 3;
+            bool renodx = false, styleGrade = true, styleGradeAccel = true, historyF16 = true;
+            uint32_t optimizedLayers = 3, smallLayers = 0;
             nr::renodx::Settings reno;
             const float exposure = s->gameExposure.load(std::memory_order_relaxed);
             {
@@ -5147,8 +5291,10 @@ int32_t PrepareFrame(void* context, const LmxxfNrFrameInfo* info, LmxxfNrJob* jo
                 renodx = s->controls.renodx;
                 reno = s->controls.reno;
                 styleGrade = s->controls.styleGrade;
+                styleGradeAccel = s->controls.styleGradeAccel;
                 historyF16 = s->controls.historyF16;
                 optimizedLayers = s->controls.optimizedLayers;
+                smallLayers = s->controls.smallLayers;
             }
             // The RenoDX stage runs its own stack, whatever the frame asks for.
             const uint32_t passes = renodx ? nr::renodx::stack_passes(reno) : framePasses;
@@ -5159,7 +5305,13 @@ int32_t PrepareFrame(void* context, const LmxxfNrFrameInfo* info, LmxxfNrJob* jo
             // The extent the network and the frame's buffers are built for: the frame's subrect, or with dynamic
             // resolution the bucket, whose motion buffer is the motion allocation's.
             const bool blittable = !drsMode || !mf.vk || s->Blittable(mf.vk);
-            s->DrsExtent(drsMode, w, h, cd, blittable, g.width, g.height, g.bucketed);
+            if (reserve)
+            {
+                g.width = w;
+                g.height = h;
+            }
+            else
+                s->DrsExtent(drsMode, w, h, cd, blittable, g.width, g.height, g.bucketed);
             // Exact geometry's buffers are the subrect's: a game that renders it into two colour textures of other
             // sizes in turn (Forza Horizon 6) keeps them.
             if (!g.bucketed)
@@ -5240,7 +5392,8 @@ int32_t PrepareFrame(void* context, const LmxxfNrFrameInfo* info, LmxxfNrJob* jo
             NetworkKey key { g.width,       g.height, netVk,   scale,    maxPasses, linear,
                              s->prepWanted, int4,     cascade, original, firstPass, historyF16 };
             key.experimental = !original && !int4 && (info->flags & LMXXF_NR_FRAME_FLAG_EXPERIMENTAL) != 0;
-            key.layers = int4 ? optimizedLayers : 0;
+            // Balanced is CC_SMALL_FP8_OPTIMIZED's Quality: one network for both.
+            key.layers = int4 ? optimizedLayers : key.experimental && smallLayers >= 2 ? smallLayers : 0;
             // The RenoDX stage: its own extent, pass count, preprocess and units; the model scale and the pass extras
             // are the native route's.
             if (renodx)
@@ -5254,6 +5407,8 @@ int32_t PrepareFrame(void* context, const LmxxfNrFrameInfo* info, LmxxfNrJob* jo
                 key.scale = 1.f;
                 key.prep = key.cascade = false;
             }
+            if (reserve)
+                return s->Reserve(key, g, colour);
             std::string why;
             if (!s->EnsureNetwork(key, g, colour, why))
                 return Fail(LMXXF_NR_UNAVAILABLE, why.c_str());
@@ -5318,6 +5473,7 @@ int32_t PrepareFrame(void* context, const LmxxfNrFrameInfo* info, LmxxfNrJob* jo
             next.reno = reno;
             next.renoExposure = exposure;
             next.styleGrade = styleGrade;
+            next.styleGradeAccel = styleGradeAccel;
             s->infoWhite.store(white, std::memory_order_relaxed);
             if (mf.vk)
             {
@@ -5616,8 +5772,8 @@ int32_t GetLastError(char* buf, uint32_t chars)
 // MochizukiNrControls.h. Every Controls field is 4 bytes and 4-aligned and the struct ends at its last field, so the
 // whole fields a caller's struct holds are its first struct_size & ~3 bytes.
 static_assert(alignof(MochizukiNrControls) == 4 &&
-              sizeof(MochizukiNrControls) == offsetof(MochizukiNrControls, optimized_layers) +
-                                                 sizeof(MochizukiNrControls::optimized_layers) &&
+              sizeof(MochizukiNrControls) == offsetof(MochizukiNrControls, reno_fast_interleaved_depth) +
+                                                 sizeof(MochizukiNrControls::reno_fast_interleaved_depth) &&
               offsetof(MochizukiNrControls, pass) == 72 && offsetof(MochizukiNrControls, preprocess) == 136 &&
               offsetof(MochizukiNrControls, enlarge_mode) == 164 && offsetof(MochizukiNrControls, renodx) == 176 &&
               sizeof(MochizukiNrPassControls) == 32);
@@ -5830,4 +5986,7 @@ extern "C" __declspec(dllexport) int32_t MochizukiNrDestroyAtExit(void* context)
 }
 
 // ANY_QUEUE: a frame may come from any game queue (Session::Follow), so the host keeps the session on a queue change.
-extern "C" __declspec(dllexport) uint32_t MochizukiNrGetFeatures(void) { return MOCHIZUKI_NR_FEATURE_ANY_QUEUE; }
+extern "C" __declspec(dllexport) uint32_t MochizukiNrGetFeatures(void)
+{
+    return MOCHIZUKI_NR_FEATURE_ANY_QUEUE | MOCHIZUKI_NR_FEATURE_RESERVE;
+}

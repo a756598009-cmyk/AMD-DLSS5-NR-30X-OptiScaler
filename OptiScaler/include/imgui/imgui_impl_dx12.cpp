@@ -90,6 +90,11 @@ struct ImGui_ImplDX12_Data
     ImGui_ImplDX12_Texture      FontTexture;
     bool                        LegacySingleDescriptorUsed;
 
+    // Upload buffers of texture copies recorded into a frame's command list, released a few frames later
+    ImVector<ID3D12Resource*>   RetiredUploads;
+    ImVector<ImU64>             RetiredUploadsFrame;
+    ImU64                       UploadFrame;
+
     ImGui_ImplDX12_Data()       { memset((void*)this, 0, sizeof(*this)); }
 };
 
@@ -254,6 +259,27 @@ static inline void SafeRelease(T*& res)
     res = nullptr;
 }
 
+static void ImGui_ImplDX12_UpdateTextureOnList(ImTextureData* tex, ID3D12GraphicsCommandList* target_list);
+
+// all: every one (the GPU is idle or the device is going away); else those older than the frames in flight, with margin
+static void ImGui_ImplDX12_ReleaseRetiredUploads(ImGui_ImplDX12_Data* bd, bool all)
+{
+    int kept = 0;
+    for (int i = 0; i < bd->RetiredUploads.Size; i++)
+    {
+        if (all || bd->RetiredUploadsFrame[i] + bd->numFramesInFlight + 2 <= bd->UploadFrame)
+        {
+            SafeRelease(bd->RetiredUploads[i]);
+            continue;
+        }
+        bd->RetiredUploads[kept] = bd->RetiredUploads[i];
+        bd->RetiredUploadsFrame[kept] = bd->RetiredUploadsFrame[i];
+        kept++;
+    }
+    bd->RetiredUploads.resize(kept);
+    bd->RetiredUploadsFrame.resize(kept);
+}
+
 // Render function
 void ImGui_ImplDX12_RenderDrawData(ImDrawData* draw_data, ID3D12GraphicsCommandList* command_list)
 {
@@ -261,12 +287,21 @@ void ImGui_ImplDX12_RenderDrawData(ImDrawData* draw_data, ID3D12GraphicsCommandL
     if (draw_data->DisplaySize.x <= 0.0f || draw_data->DisplaySize.y <= 0.0f)
         return;
 
+    if (ImGui_ImplDX12_Data* bd = ImGui_ImplDX12_GetBackendData())
+    {
+        bd->UploadFrame++;
+        ImGui_ImplDX12_ReleaseRetiredUploads(bd, false);
+    }
+
     // Catch up with texture updates. Most of the times, the list will have 1 element with an OK status, aka nothing to do.
     // (This almost always points to ImGui::GetPlatformIO().Textures[] but is part of ImDrawData to allow overriding or disabling texture updates).
+    // The copies go on this frame's list, ahead of its draws: no CPU wait for the queue. OptiScaler draws the overlay
+    // inside the game's present, where that queue may be waiting on the GPU for the game's queue (the OpenFG pacer's
+    // straight-through present), and the game's queue for work released only once that present returns.
     if (draw_data->Textures != nullptr)
         for (ImTextureData* tex : *draw_data->Textures)
             if (tex->Status != ImTextureStatus_OK)
-                ImGui_ImplDX12_UpdateTexture(tex);
+                ImGui_ImplDX12_UpdateTextureOnList(tex, command_list);
 
     // FIXME: We are assuming that this only gets called once per frame!
     ImGui_ImplDX12_Data* bd = ImGui_ImplDX12_GetBackendData();
@@ -422,6 +457,13 @@ static void ImGui_ImplDX12_DestroyTexture(ImTextureData* tex)
 
 void ImGui_ImplDX12_UpdateTexture(ImTextureData* tex)
 {
+    ImGui_ImplDX12_UpdateTextureOnList(tex, nullptr);
+}
+
+// target_list: the copy is recorded there (the caller executes it, the upload buffer is released frames later);
+// nullptr: its own list, executed on the backend's queue and waited for on the CPU
+static void ImGui_ImplDX12_UpdateTextureOnList(ImTextureData* tex, ID3D12GraphicsCommandList* target_list)
+{
     ImGui_ImplDX12_Data* bd = ImGui_ImplDX12_GetBackendData();
     if (!bd || !bd->pd3dDevice || FAILED(bd->pd3dDevice->GetDeviceRemovedReason()))
         return;
@@ -550,24 +592,27 @@ void ImGui_ImplDX12_UpdateTexture(ImTextureData* tex)
             D3D12_RESOURCE_STATE_GENERIC_READ, nullptr, IID_PPV_ARGS(&uploadBuffer));
         if (FAILED(hr) || uploadBuffer == nullptr) return;
 
-        // Create temporary command list and execute immediately
+        // Create temporary command list and execute immediately (no list of the caller's to record into)
         auto& fence = cleanup.fence;
-        hr = bd->pd3dDevice->CreateFence(0, D3D12_FENCE_FLAG_NONE, IID_PPV_ARGS(&fence));
-        if (FAILED(hr) || fence == nullptr) return;
-
         auto& event = cleanup.event;
-        event = ::CreateEvent(0, 0, 0, 0);
-        if (event == nullptr) return;
+        ID3D12GraphicsCommandList* cmdList = target_list;
+        if (cmdList == nullptr)
+        {
+            hr = bd->pd3dDevice->CreateFence(0, D3D12_FENCE_FLAG_NONE, IID_PPV_ARGS(&fence));
+            if (FAILED(hr) || fence == nullptr) return;
 
-        // FIXME-OPT: Create once and reuse?
-        auto& cmdAlloc = cleanup.allocator;
-        hr = bd->pd3dDevice->CreateCommandAllocator(D3D12_COMMAND_LIST_TYPE_DIRECT, IID_PPV_ARGS(&cmdAlloc));
-        if (FAILED(hr) || cmdAlloc == nullptr) return;
+            event = ::CreateEvent(0, 0, 0, 0);
+            if (event == nullptr) return;
 
-        // FIXME-OPT: Can be use the one from user? (pass ID3D12GraphicsCommandList* to ImGui_ImplDX12_UpdateTextures)
-        auto& cmdList = cleanup.list;
-        hr = bd->pd3dDevice->CreateCommandList(0, D3D12_COMMAND_LIST_TYPE_DIRECT, cmdAlloc, nullptr, IID_PPV_ARGS(&cmdList));
-        if (FAILED(hr) || cmdList == nullptr) return;
+            // FIXME-OPT: Create once and reuse?
+            auto& cmdAlloc = cleanup.allocator;
+            hr = bd->pd3dDevice->CreateCommandAllocator(D3D12_COMMAND_LIST_TYPE_DIRECT, IID_PPV_ARGS(&cmdAlloc));
+            if (FAILED(hr) || cmdAlloc == nullptr) return;
+
+            hr = bd->pd3dDevice->CreateCommandList(0, D3D12_COMMAND_LIST_TYPE_DIRECT, cmdAlloc, nullptr, IID_PPV_ARGS(&cleanup.list));
+            if (FAILED(hr) || cleanup.list == nullptr) return;
+            cmdList = cleanup.list;
+        }
 
         // Copy to upload buffer
         void* mapped = nullptr;
@@ -615,6 +660,16 @@ void ImGui_ImplDX12_UpdateTexture(ImTextureData* tex)
             barrier.Transition.StateBefore = D3D12_RESOURCE_STATE_COPY_DEST;
             barrier.Transition.StateAfter = D3D12_RESOURCE_STATE_PIXEL_SHADER_RESOURCE;
             cmdList->ResourceBarrier(1, &barrier);
+        }
+
+        if (target_list != nullptr)
+        {
+            // the caller's list runs it ahead of its draws; the buffer goes once that frame is surely done
+            bd->RetiredUploads.push_back(uploadBuffer);
+            bd->RetiredUploadsFrame.push_back(bd->UploadFrame);
+            uploadBuffer = nullptr;
+            tex->SetStatus(ImTextureStatus_OK);
+            return;
         }
 
         hr = cmdList->Close();
@@ -890,6 +945,7 @@ void    ImGui_ImplDX12_InvalidateDeviceObjects()
     if (bd->commandQueueOwned)
         SafeRelease(bd->pCommandQueue);
     bd->commandQueueOwned = false;
+    ImGui_ImplDX12_ReleaseRetiredUploads(bd, true);
     SafeRelease(bd->pRootSignature);
     SafeRelease(bd->pPipelineState);
 
@@ -1015,6 +1071,7 @@ void ImGui_ImplDX12_Shutdown(bool shutdown_platform, bool invalidate)
     io.BackendRendererName = nullptr;
     io.BackendRendererUserData = nullptr;
     io.BackendFlags &= ~(ImGuiBackendFlags_RendererHasVtxOffset | ImGuiBackendFlags_RendererHasTextures | ImGuiBackendFlags_RendererHasViewports);
+    ImGui_ImplDX12_ReleaseRetiredUploads(bd, true);
     IM_DELETE(bd);
 }
 

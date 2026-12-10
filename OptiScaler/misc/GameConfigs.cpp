@@ -544,9 +544,12 @@ const std::vector<GameConfig> gameConfigs = {
     },
 
     // METRO 2033 Redux, METRO Last Light Redux
+    // SkipD3D11FeatureLevelElevation: the games create several D3D11 devices at startup and crashed after the
+    // elevated first one, they keep the levels they ask for. The D3D12 interop takes 11_0.
     {
         .exes = { "metro.exe" },
         .defaults = { DxgiSpoofing = false },
+        .quirks = { SkipD3D11FeatureLevelElevation },
     },
 
     // Kingdom Come: Deliverance II
@@ -693,6 +696,13 @@ const std::vector<GameConfig> gameConfigs = {
     {
         .exes = { "controlresonant.exe" },
         .defaults = { DxgiSpoofing = false, FGPreserveSwapChain = false, SimulateWaitableObject = true },
+    },
+
+    // Phantom Blade Zero
+    // Extended Search for locating plugin binaries
+    {
+        .exes = { "pbz.exe" },
+        .quirks = { ExtendedSearch },
     },
 
     // SL spoof enough to unlock everything DLSS/No spoof needed for DLSS inputs

@@ -468,8 +468,3 @@ third_party/mochizuki/toolchain/
 # NVIDIA binaries never go in this repository
 dist/nvngx/
 dist/streamline/
-
-# Visual Studio intermediate files
-exports/release-local/obj/OptiScaler.iobj
-exports/release-local/obj/OptiScaler.pch
-OptiScaler/OptiScaler/x64/Release/OptiScaler.pch

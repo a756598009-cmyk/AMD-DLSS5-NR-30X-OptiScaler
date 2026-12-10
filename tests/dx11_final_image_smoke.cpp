@@ -8,12 +8,13 @@
 // present count, the RivaTuner Statistics Server shared memory when RTSS runs, and the screen (Desktop Duplication
 // counts what the compositor shows).
 //
-//   dx11_final_image_smoke.exe fg|nr|keys|focus|fgoff|resize|recreate|menu|pace|artefacts|bars
+//   dx11_final_image_smoke.exe fg|nr|keys|takeover|focus|fgoff|resize|recreate|overlap|multi|menu|pace|artefacts|bars
 //   [seconds per phase] [log level] [Section/Key=Value ...] [sync=1] [bgra=1] [tearing=1] [full=1] [blt=1] [srgb=1]
-//   [r10=1]
+//   [r10=1] [d12debug=1]
 #define NOMINMAX
 #include <windows.h>
 #include <d3d11.h>
+#include <d3d12.h>
 #include <d3dcompiler.h>
 #include <dxgi1_2.h>
 #include <dbghelp.h>
@@ -48,6 +49,8 @@ static bool full = false;    // full=1: a borderless window over the whole prima
 static bool blt = false;     // blt=1: one back buffer and the bit-block transfer model, as older D3D11 games
 static bool srgb = false;    // srgb=1: an R8G8B8A8_UNORM_SRGB back buffer, resized with that format again, as Unity does
 static bool r10 = false;     // r10=1: an R10G10B10A2 back buffer in the default sRGB colour space, as Unreal games have
+static bool d12debug = false;
+static float panScale = 1, grain = 0; // pan=<scale> (0: camera still, the discs move), grain=<k>: fine grain that moves with the checker // d12debug=1: the D3D12 debug layer for the bridge's device (its messages go to a debugger)
 
 static void check(HRESULT hr, const char* what)
 {
@@ -389,8 +392,14 @@ static HWND window = nullptr, decoy = nullptr;
 static UINT width = 1280, height = 720;
 static bool resized = false;
 
+static unsigned gameProbes = 0, otherProbes = 0;
+static WNDPROC otherPrevious = nullptr;
+static constexpr UINT probe = WM_APP + 7;
+
 static LRESULT CALLBACK WindowProc(HWND hwnd, UINT message, WPARAM w, LPARAM l)
 {
+    if (message == probe)
+        return ++gameProbes;
     if (message == WM_SIZE && hwnd == window && LOWORD(l) && HIWORD(l))
     {
         width = LOWORD(l);
@@ -507,6 +516,8 @@ Out ps(float4 position : SV_Position)
     float checker = fmod(abs(cell.x + cell.y), 2);
     float3 colour = lerp(float3(0.20, 0.35, 0.55), float3(0.85, 0.75, 0.55), checker);
     colour *= 0.75 + 0.25 * sin(uv.x * 3.1 + uv.y * 1.7);
+    float2 g = floor((position.xy + pan) / 3);
+    colour += pad.x * (frac(sin(dot(g, float2(12.9898, 78.233))) * 43758.5) - 0.5);
     float depth = 0.9 - 0.1 * checker;
     [loop] for (int i = 0; i < 6; ++i)
     {
@@ -580,6 +591,25 @@ struct Game
         Swapchain();
         Views();
     }
+    // Watch Dogs on a display mode change: a new swapchain on the same window at another size while the old one is
+    // still alive, the old one released after (right away, or after `framesBefore` frames on the new one).
+    void Overlap(UINT w, UINT h, int framesBefore)
+    {
+        context->OMSetRenderTargets(0, nullptr, nullptr);
+        target.Reset();
+        depthView.Reset();
+        context->Flush();
+        ComPtr<IDXGISwapChain> old = swap;
+        swap.Reset();
+        width = w;
+        height = h;
+        Swapchain();
+        Views();
+        for (int i = 0; i < framesBefore; ++i)
+            Frame();
+        context->Flush();
+        old.Reset();
+    }
     void Shaders()
     {
         ComPtr<ID3DBlob> blob, errors;
@@ -635,10 +665,10 @@ struct Game
             Resize();
         }
         time += clock / 60.0;
-        panX += speed;
+        panX += speed * panScale;
         // tilt: the view also swings up and down, like a mouse look.
-        panY += speed * 0.35f + tilt * (float) std::sin(time * 3.0);
-        const float data[8] = { panX, panY, (float) time, gpuLoad, (float) width, (float) height, 0, 0 };
+        panY += (speed * 0.35f + tilt * (float) std::sin(time * 3.0)) * panScale;
+        const float data[8] = { panX, panY, (float) time, gpuLoad, (float) width, (float) height, grain, 0 };
         context->UpdateSubresource(constants.Get(), 0, nullptr, data, 0, 0);
         D3D11_VIEWPORT viewport { 0, 0, (float) width, (float) height, 0, 1 };
         context->RSSetViewports(1, &viewport);
@@ -717,6 +747,27 @@ static Stats Run(const char* name, double seconds, bool quiet = false)
                     "presents/frame %4.2f  rtss %6.1f fps  NR %u  slow %u\n",
                     name, s.frames, s.average, s.p99, s.worst, s.appFps, s.presentsPerFrame, s.rtss, s.nr, s.slow);
     return s;
+}
+// takeover: another mod's WndProc put on top of OptiScaler's (Dalamud, Assetto Corsa's mods), which keeps keyboard
+// and mouse for itself and passes everything else to the proc it replaced.
+static LRESULT CALLBACK OtherWndProc(HWND hwnd, UINT message, WPARAM w, LPARAM l)
+{
+    if (message == probe)
+        ++otherProbes;
+    if ((message >= WM_KEYFIRST && message <= WM_KEYLAST) || (message >= WM_MOUSEFIRST && message <= WM_MOUSELAST) ||
+        message == WM_INPUT)
+        return DefWindowProcW(hwnd, message, w, l);
+    return CallWindowProcW(otherPrevious, hwnd, message, w, l);
+}
+// A key the window procedure gets and the message queue never sees, as in a game whose own loop OptiScaler's queue
+// hooks miss (FFXIV): only a WndProc OptiScaler holds sees it.
+static void SendKey(WORD vk)
+{
+    const LPARAM scan = (LPARAM) MapVirtualKeyW(vk, MAPVK_VK_TO_VSC) << 16 | 1 << 24;
+    SendMessageW(window, WM_KEYDOWN, vk, scan | 1);
+    Run("key down", 0.15, true);
+    SendMessageW(window, WM_KEYUP, vk, scan | 1 | 3ull << 30);
+    Run("key up", 0.25, true);
 }
 static void Press(WORD vk)
 {
@@ -876,8 +927,15 @@ int wmain(int argc, wchar_t** argv)
                 srgb = _wtoi(argv[i] + 5) != 0;
             else if (wcsncmp(argv[i], L"r10=", 4) == 0)
                 r10 = _wtoi(argv[i] + 4) != 0;
+            else if (wcsncmp(argv[i], L"d12debug=", 9) == 0)
+                d12debug = _wtoi(argv[i] + 9) != 0;
+            else if (wcsncmp(argv[i], L"pan=", 4) == 0)
+                panScale = (float) _wtof(argv[i] + 4);
+            else if (wcsncmp(argv[i], L"grain=", 6) == 0)
+                grain = (float) _wtof(argv[i] + 6);
         const bool fg = mode == L"fg" || mode == L"focus" || mode == L"fgoff" || mode == L"resize" || mode == L"menu" ||
-                        mode == L"pace" || mode == L"recreate" || mode == L"artefacts" || mode == L"bars";
+                        mode == L"pace" || mode == L"recreate" || mode == L"artefacts" || mode == L"bars" ||
+                        mode == L"overlap" || mode == L"multi";
         fs::remove(dir / "OptiScaler.log");
         fs::remove(dir / "amd_presr.log");
         WriteIni(fg, argc > 3 ? argv[3] : (mode == L"pace" ? L"1" : nullptr),
@@ -905,6 +963,14 @@ int wmain(int argc, wchar_t** argv)
             }
         }).detach();
 
+        if (d12debug)
+        {
+            using GetDebug = HRESULT(WINAPI*)(REFIID, void**);
+            auto get = (GetDebug) GetProcAddress(LoadLibraryW(L"d3d12.dll"), "D3D12GetDebugInterface");
+            ComPtr<ID3D12Debug> debug;
+            if (get && SUCCEEDED(get(IID_PPV_ARGS(&debug))))
+                debug->EnableDebugLayer();
+        }
         HMODULE proxy = LoadLibraryW((dir / L"dxgi.dll").wstring().c_str());
         if (!proxy)
             throw std::runtime_error("dxgi.dll (OptiScaler) did not load");
@@ -950,6 +1016,28 @@ int wmain(int argc, wchar_t** argv)
                 expect(*opti.menuVisible, "Insert opens the menu");
                 Run("menu open", 1, true);
                 Press(VK_INSERT);
+                expect(!*opti.menuVisible, "Insert closes the menu");
+                Run("menu closed", 1, true);
+            }
+            std::printf("%s: %d failure(s)\n", failures ? "FAIL" : "PASS", failures);
+            return failures ? 1 : 0;
+        }
+        if (mode == L"takeover")
+        {
+            Run("warm-up", 4);
+            otherPrevious = (WNDPROC) SetWindowLongPtrW(window, GWLP_WNDPROC, (LONG_PTR) OtherWndProc);
+            Run("taken over", 2);
+            expect((WNDPROC) GetWindowLongPtrW(window, GWLP_WNDPROC) != OtherWndProc,
+                   "OptiScaler is back on top of the other WndProc");
+            for (int i = 0; i < 3; ++i)
+            {
+                gameProbes = otherProbes = 0;
+                expect(SendMessageW(window, probe, 0, 0) == 1 && gameProbes == 1 && otherProbes == 1,
+                       "a message reaches the other WndProc and the game once each");
+                SendKey(VK_INSERT);
+                expect(*opti.menuVisible, "Insert opens the menu");
+                Run("menu open", 1, true);
+                SendKey(VK_INSERT);
                 expect(!*opti.menuVisible, "Insert closes the menu");
                 Run("menu closed", 1, true);
             }
@@ -1222,6 +1310,61 @@ int wmain(int argc, wchar_t** argv)
             expect(Count(log, "DEVICE_HUNG") == 0 && Count(log, "887A0005") == 0 && Count(log, "Device removed") == 0 &&
                        Count(log, "restart required") == 0 && Count(log, "GPU timeout") == 0,
                    "no device removal or NR stop");
+            std::printf("%s: %d failure(s)\n", failures ? "FAIL" : "PASS", failures);
+            return failures ? 1 : 0;
+        }
+        if (mode == L"multi")
+        {
+            // [FrameGen] OpenFGMultiplier changed live as the menu does; the OpenFG pacer's reports in OptiScaler.log
+            // show what it presents per real frame. The game at about 60 fps, so 6X fits.
+            game.cpuMs = 14;
+            for (int n : { 2, 4, 6, 4, 2 })
+            {
+                opti.Set<int>(L"OpenFGMultiplier", n);
+                std::printf("  multiplier %d at tick %llu\n", n, GetTickCount64());
+                char name[32];
+                std::snprintf(name, sizeof(name), "%dX", n);
+                Run(name, phase);
+            }
+            const auto log = ReadShared(dir / "OptiScaler.log");
+            expect(Count(log, "887A0005") == 0 && Count(log, "device was removed") == 0, "no device removal");
+            std::printf("%s: %d failure(s)\n", failures ? "FAIL" : "PASS", failures);
+            return failures ? 1 : 0;
+        }
+        if (mode == L"overlap")
+        {
+            // A second swapchain on the same window before the first is released (Watch Dogs): frame generation goes on
+            // on the new one and the menu opens. OpenFG logs a timing line every few hundred frames it generates.
+            static const UINT sizes[][2] = { { 1600, 900 }, { 1280, 720 }, { 1440, 810 }, { 1280, 720 } };
+            for (int round = 0; round < 4; ++round)
+            {
+                RECT frame { 0, 0, (LONG) sizes[round][0], (LONG) sizes[round][1] };
+                AdjustWindowRect(&frame, WS_OVERLAPPEDWINDOW, FALSE);
+                SetWindowPos(window, nullptr, 0, 0, frame.right - frame.left, frame.bottom - frame.top,
+                             SWP_NOMOVE | SWP_NOZORDER);
+                Pump();
+                resized = false;
+                game.Overlap(sizes[round][0], sizes[round][1], round % 2 == 1 ? 30 : 0);
+                Run("overlap settle", 3, true);
+                Logs mark;
+                mark.Mark();
+                Stats after = Run("new swapchain", phase);
+                const size_t timing = mark.Opti("OpenFG timing");
+                const size_t idle = mark.Opti("has not generated");
+                std::printf("  round %d: %u frames, %zu generation lines, %zu 'has not generated'\n", round, after.frames,
+                            timing, idle);
+                expect(timing > 0 && idle == 0, "frame generation goes on on the second swapchain");
+                Press(VK_INSERT);
+                expect(*opti.menuVisible, "Insert opens the menu after the second swapchain");
+                Stats menu = Run("new swapchain, menu open", 2);
+                expect(menu.frames > 20, "the game keeps presenting with the menu open");
+                Press(VK_INSERT);
+                expect(Moving(), "image moves after the second swapchain");
+            }
+            const auto log = ReadShared(dir / "OptiScaler.log");
+            expect(Count(log, "DEVICE_HUNG") == 0 && Count(log, "887A0005") == 0 && Count(log, "Device removed") == 0 &&
+                       Count(log, "device was removed") == 0,
+                   "no device removal");
             std::printf("%s: %d failure(s)\n", failures ? "FAIL" : "PASS", failures);
             return failures ? 1 : 0;
         }

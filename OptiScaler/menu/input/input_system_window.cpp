@@ -281,6 +281,7 @@ void ClearInputWindowLocked()
 
     _state.WndProcSubclassed = false;
     _state.OriginalWndProc = nullptr;
+    _state.InnerWndProc = nullptr;
 }
 
 bool ValidateTargetWindowLocked()
@@ -461,6 +462,24 @@ void ValidateWindowSubclassLocked()
         LOG_INFO("attempting safe subclass reinstall input:{}", static_cast<void*>(_state.InputHwnd));
         InstallWindowSubclass(_state.InputHwnd);
     }
+    else if (_state.InnerWndProc == nullptr)
+    {
+        // Once: back on top of the new WndProc. When it calls its previous proc (our stale entry), OptiInputWndProc
+        // sees the message it is forwarding come back and sends it to the proc we wrapped first, not around again.
+        _state.InnerWndProc = previousOriginalWndProc;
+
+        if (InstallWindowSubclass(_state.InputHwnd))
+        {
+            LOG_INFO("subclass back on top of another WndProc input:{} other:{} inner:{}",
+                     static_cast<void*>(_state.InputHwnd), reinterpret_cast<std::uintptr_t>(_state.OriginalWndProc),
+                     reinterpret_cast<std::uintptr_t>(_state.InnerWndProc));
+        }
+        else
+        {
+            _state.OriginalWndProc = previousOriginalWndProc;
+            _state.InnerWndProc = nullptr;
+        }
+    }
     else
     {
         LOG_WARN("subclass lost to another WndProc; preserving previous original to avoid recursive WndProc chain "
@@ -493,6 +512,7 @@ bool RemoveWindowSubclass(bool preserveLostChain)
         }
         _state.WndProcSubclassed = false;
         _state.OriginalWndProc = nullptr;
+        _state.InnerWndProc = nullptr;
         return true;
     }
 
@@ -513,6 +533,15 @@ bool RemoveWindowSubclass(bool preserveLostChain)
                      GetLastError());
             return false;
         }
+
+        // The other WndProc is on top again and still calls our stale entry: that one goes on to the proc we
+        // wrapped first.
+        if (_state.InnerWndProc != nullptr)
+        {
+            _state.WndProcSubclassed = false;
+            _state.OriginalWndProc = std::exchange(_state.InnerWndProc, nullptr);
+            return !preserveLostChain;
+        }
     }
     else
     {
@@ -526,6 +555,7 @@ bool RemoveWindowSubclass(bool preserveLostChain)
 
     _state.WndProcSubclassed = false;
     _state.OriginalWndProc = nullptr;
+    _state.InnerWndProc = nullptr;
     return true;
 }
 

@@ -14,23 +14,32 @@ const char* IdentifyRuntimeName(const std::filesystem::path& passDll);
 // Present" dword (ngxPresentFlag) is written from the seeded device, then arm the SR and RR
 // evaluate-gate bytes (init/gpu/weights). Logs every step through `log`. Idempotent: the
 // second and later calls return the first result without touching the module again.
-// Returns false when the publish verification fails (and no gate was written).
+// Returns false when the publish verification fails (and no gate was written). 0.9.0 maps no gate bytes: its
+// CreateFeature-once functions open each feature on the published device alone.
 bool ArmDlssNgx(HMODULE hostModule, const AmdLayout* layout, const char* tag,
                 const std::function<void(const std::string&)>& log);
 // True once ArmDlssNgx completed (publish verified, gates armed); false before or on failure.
 bool NeuralHubArmOk();
 // danielblnc's NR met the host on D3D12 (DLSS-FG armed) and was refused: Record never runs it there.
 bool NrRefusedOnHostD3d12();
-// 0.8.0 NGX D3D12 SR/RR submission hooks: isolate and notify SR/RR command lists even when NR
+// 0.8.0 NGX D3D12 SR/RR submission hooks (0.9.0: its HIP runtime's notify on an RX 6000): isolate and notify SR/RR command lists even when NR
 // did not record on that list (or when NR is off / settling / skipped).
 int NgxPendingListIndex(UINT count, ID3D12CommandList* const* lists);
 void NgxSubmitted(ID3D12CommandQueue* queue, UINT n, ID3D12CommandList* const* lists);
-// 0.8.0 host present stage (AmdLayout.h, presentBefore): what the host's own Present detour runs around every present
+// 0.8.0 / 0.9.0 host present stage (AmdLayout.h, presentBefore): what the host's own Present detour runs around every present
 // of the real swapchain, generated frames included. Nothing before the host is armed.
 void NgxPresentBefore(IUnknown* swapchain, IUnknown* queueHint = nullptr);
 void NgxPresentAfter(IUnknown* swapchain, HRESULT result);
 // The host's DLSS-FG generated-frame ceiling (DLSSG.MultiFrameCountMax), 0 before the host is armed.
 unsigned int NgxFgMultiFrameCountMax();
+// [DlssNr] HostFg* changed: the armed 0.9.0 host gets them in its neuralhub.ini and reads them from its next frame.
+void NgxHostFgSettingsChanged();
+// The code at address belongs to the armed NeuralHub host module (a caller check for hooks it must pass through).
+bool IsNgxHostAddress(const void* address);
+// The armed 0.9.0 host's wrappers of slDLSSGSetOptions / slDLSSGGetState around the given original (Streamline's), so
+// its multiplier settings reach the game's DLSS-FG; nullptr without such a host (call the original then).
+void* NgxHostDlssgSetOptions(void* original);
+void* NgxHostDlssgGetState(void* original);
 struct Frame
 {
     ID3D12Resource *colour = nullptr, *motion = nullptr, *depth = nullptr, *exposure = nullptr;
@@ -100,8 +109,10 @@ struct Settings
     float tone = 0, structure = 1, skin = 1;
     // Share of the network's effect, 1 = the runtime's default Scale of 4/128.
     float strength = 1;
-    // The runtime's Quality: true = fast, false = reference (0.4.2 and later).
+    // The runtime's Quality: true = fast, false = reference (0.4.2 and later). superfast: 0.9.0's third level
+    // (RX 7000 and RX 6000; on RX 9000 the runtime runs Fast), Fast on every runtime before it.
     bool fast = true;
+    bool superfast = false;
     // The runtime's ToneCurve: 0 Reinhard, 1 ACES (0.4.0 and later).
     UINT toneCurve = 0;
     // The runtime's ToneLift (0-0.25) and UseGameExposure (false = its own auto-exposure), 0.4.0 and later.

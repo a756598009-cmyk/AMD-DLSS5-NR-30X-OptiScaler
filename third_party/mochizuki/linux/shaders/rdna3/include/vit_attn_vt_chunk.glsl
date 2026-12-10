@@ -1,6 +1,11 @@
 // The key-block loop of vit_attn.comp's NR_VTRANS path, included twice.
-// NR_VT_GUARD 1: a chunk that may run past `pc.tokens` (tiles beyond it read
-// zero K and contribute no probability to P.V). NR_VT_GUARD 0: a full chunk,
+// NR_VT_GUARD 1: a chunk that may run past `pc.tokens`. A key tile beyond it reads
+// the last real tile's K (as V does below) and is taken out where its numbers are
+// scalars: logit 0, which is what a zero K tile gave and what the padding
+// subtraction after the loop removes, and probability 0 in P.V. No cooperative
+// matrix is chosen between a load and zeros: LLPC (the driver) drops the zeros and
+// the matrix multiplies whatever another wave left in those registers (the RDNA4
+// tree has the same change since 0.4.10). NR_VT_GUARD 0: a full chunk,
 // where both tests are constant and the zero-or-load phi they created - which
 // ACO copied with four byte-inserting `v_perm_b32` a dword - does not exist.
         for (uint kb = 0u; kb < uint(NR_KC); kb += 16u) {
@@ -21,10 +26,8 @@
 #elif NR_VADDR && NR_VT_GUARD == 0
                 NR_LOAD_A(kfr[d], act_e4m3, kcb + kb * X3 + d * 256u, 16u);
 #else
-                if (NR_VT_GUARD == 0 || j0 + kb < pc.tokens)
-                    NR_LOAD_A(kfr[d], act_e4m3,
-                              nr_at16(pc.x_off, j0 + kb, kbase + d * 16u, X3), 16u);
-                else kfr[d] = NR_FRAG_A(0.0);
+                NR_LOAD_A(kfr[d], act_e4m3,
+                          nr_at16(pc.x_off, min(j0 + kb, jlast), kbase + d * 16u, X3), 16u);
 #endif
             }
             // V^T as the A operand, hoisted out of the query blocks. Clamped to
@@ -59,6 +62,9 @@
                     a *= vec2(lds_ki[kb + NR_ACC_ROW(sl, c)],
                               lds_ki[kb + NR_ACC_ROW(sl, c + 1)]);
 #endif
+#if NR_VT_GUARD
+                    if (j0 + kb >= pc.tokens) a = vec2(0.0);
+#endif
                     f16vec2 pp = nr_vit_exp2(a);
 #if NR_VQP
                     pp = f16vec2(nr_quant_e4m3(pp.x * NR_F16(ps)),
@@ -67,7 +73,12 @@
                     pv[c >> 1] = pp;
                     // The e4m3 rounding of the probability; the denominator keeps `pp`.
                     const f16vec2 pq = nr_quant_pair(pp);
+#if NR_VT_GUARD
+                    const NR_F16 kin = NR_F16(j0 + kb < pc.tokens ? 1.0 : 0.0);   // 0 past the last token
+                    ph[c] = pq.x * kin; ph[c+1] = pq.y * kin;
+#else
                     ph[c] = pq.x; ph[c+1] = pq.y;
+#endif
                 }
                 // The PTX reduction, in lane. On gfx11 component `c` of a lane is key
                 // `2*c + l/16`, so a lane holds the keys of one parity and the pair
@@ -110,9 +121,7 @@
                 // fragment is the query's sixteen keys in order in *both* halves, so
                 // each lane takes the other parity from lane `l ^ 16` (same query):
                 // component `c` of this lane is key `2c + l/16`, the partner's is
-                // `2c + 1 - l/16`. A padding key tile is killed here exactly as
-                // it was before the transpose.
-                if (NR_VT_GUARD != 0 && j0 + kb >= pc.tokens) ph = NR_FRAG_ACC16(0.0);
+                // `2c + 1 - l/16`. A padding key tile's probabilities are already 0 (kin).
                 NR_FRAG_B pf;
                 {
                     const bool lo = sl < 16u;

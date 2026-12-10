@@ -235,6 +235,16 @@ bool Load()
         return false;
     }
 
+    // the runtime reads its capture settings from the environment when it loads (static CRT)
+    if (const auto dir = Config::Instance()->OpenNrRrCaptureDir.value_or_default(); !dir.empty())
+    {
+        const int frames = Config::Instance()->OpenNrRrCaptureFrames.value_or_default();
+        SetEnvironmentVariableA("ONR_RR_CAPTURE_DIR", dir.c_str());
+        SetEnvironmentVariableA("ONR_RR_CAPTURE_FRAMES", std::to_string(frames).c_str());
+        SetEnvironmentVariableA("ONR_RR_CAPTURE_REF", std::to_string(Config::Instance()->OpenNrRrCaptureRef.value_or_default()).c_str());
+        LOG_INFO("OpenRR: frame capture on (Ctrl+Shift+F9), {} frames into {}", frames, dir);
+    }
+
     HMODULE module = LoadLibraryExW(path.c_str(), nullptr, LOAD_WITH_ALTERED_SEARCH_PATH);
 
     if (module == nullptr)
@@ -308,8 +318,9 @@ bool Load()
 }
 
 // Where an nvngx_dlssd.dll to build the weights from may be, in order: a copy kept for them alone, OptiScaler's own
-// lookup, the one the game loaded, the one beside the game's exe. Usable takes the first the runtime accepts: OptiScaler's
-// lookup can name danielblnc's host copy, another version, while the game has the right one.
+// lookup, the one the game loaded, the one beside the game's exe, OptiScaler's streamline folder. Usable takes the first
+// the runtime accepts: OptiScaler's lookup can name danielblnc's host copy, another version, while the game has the right
+// one.
 std::vector<std::pair<const char*, std::wstring>> DlssdCandidates()
 {
     std::vector<std::pair<const char*, std::wstring>> found;
@@ -339,6 +350,10 @@ std::vector<std::pair<const char*, std::wstring>> DlssdCandidates()
         add("beside the game's exe", beside.wstring());
     else if (auto deeper = Util::FindFilePath(Util::ExePath().remove_filename(), "nvngx_dlssd.dll"); deeper.has_value())
         add("under the game's exe", deeper->wstring());
+
+    // OptiScaler's streamline folder, which the lookup above leaves out: a newer copy when the game's is too old
+    if (const auto sl = Util::DllPath().parent_path() / L"streamline" / L"nvngx_dlssd.dll"; std::filesystem::exists(sl, ec))
+        add("OptiScaler's streamline folder", sl.wstring());
 
     return found;
 }
@@ -658,6 +673,48 @@ int Fp8State()
     return s_getFp8(s_infoContext);
 }
 
+const std::string& AcoMissing()
+{
+    static const std::string why = []
+    {
+        std::error_code ec;
+        const auto dir = Util::DllPath().parent_path() / L"opennr-rr";
+        if (!std::filesystem::exists(dir / L"shaders-aco" / L"clear_range.spv", ec))
+            return std::string("no ACO kernels (opennr-rr\\shaders-aco)");
+        for (const wchar_t* gfx : { L"gfx1201", L"gfx1200" })
+        {
+            if (std::filesystem::exists(dir / L"aco" / gfx / L"openrr-d3d12-v1" / L"manifest.msgpack", ec))
+                return std::string();
+        }
+        return std::string("no ACO records (opennr-rr\\aco\\gfx1201 or gfx1200)");
+    }();
+    return why;
+}
+
+bool CompilerIsAco()
+{
+    return _stricmp(Config::Instance()->OpenNrRrCompiler.value_or_default().c_str(), "llpc") != 0 && AcoMissing().empty();
+}
+
+uint32_t CompilerChoice()
+{
+    return _stricmp(Config::Instance()->OpenNrRrCompiler.value_or_default().c_str(), "llpc") == 0 ? ONR_RR_COMPILER_LLPC
+                                                                                                    : ONR_RR_COMPILER_DEFAULT;
+}
+
+// not inlined: tests\openrr_compiler_smoke.cpp calls it through the PDB, as the menu does
+__declspec(noinline) void SetCompiler(uint32_t compiler, unsigned int handleId)
+{
+    Config::Instance()->OpenNrRrCompiler = compiler == 1 ? "aco" : "llpc";
+    LOG_INFO("OpenRR: compiler {} asked for, recreating the feature", compiler == 1 ? "aco" : "llpc");
+    auto& state = State::Instance();
+    state.newBackend = Upscaler::OpenNrRr;
+    state.changeBackend[handleId] = true;
+}
+
+// not inlined either, for the same smoke
+__declspec(noinline) void SetMode(const char* mode) { Config::Instance()->OpenNrRrMode = std::string(mode); }
+
 std::string DenoisedNrStatus()
 {
     std::string why;
@@ -805,6 +862,7 @@ bool OpenNrRrFeatureDx12::InitInternal(ID3D12GraphicsCommandList* InCommandList,
     info.backend = _stricmp(backend.c_str(), "vulkan") == 0  ? ONR_RR_BACKEND_CHOICE_VULKAN
                    : _stricmp(backend.c_str(), "d3d12") == 0 ? ONR_RR_BACKEND_CHOICE_D3D12
                                                              : ONR_RR_BACKEND_CHOICE_AUTO;
+    info.compiler = OpenNrRr::CompilerChoice();
 
     int32_t rc;
     {

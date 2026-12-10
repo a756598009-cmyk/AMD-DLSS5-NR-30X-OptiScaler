@@ -4,14 +4,14 @@ The Vulkan network behind `MochizukiNrRuntime.dll` (`NrBackend=mochizuki`).
 
 - Source: https://gitlab.com/mochizuki0323/DLSSNR-AMD (moved from GitHub on 2026-10-30 with its history; the
   commits named here are the same on GitLab)
-- Pinned commit: `931c50f` (2026-11-08, tag v0.0.8.3): `windows/src/core/`, `windows/shaders/` (rdna4, passes,
-  renodx, renodx-prep, renodx-fast), `windows/build/` and `windows/data/aco/` (records, int4) as upstream has them,
-  apart from the local patches below, and the Linux network ACO is made from (`linux/build/build_network.py`,
-  `linux/shaders/rdna4`, `linux/shaders/passes`) and `linux/data/` (int4, int4-ultra, optimized, experimental) from
-  the same tag. See Sync to v0.0.8.3. Upstream's unreleased `dev/0.0.8.4` is not taken
-- From `9503f6b` (2026-11-13, tag v0.0.9) only the core fixes of Sync to v0.0.9 (core): the PAL adapter's user-data
-  layout (GitLab issue 5), the int4 QKV guard, the Preprocess neutral inverse and the Edit strength guard
-- Before it: `c53878b` (v0.0.8.2, 2026-11-02; v0.0.8.1 is `339938c`), `cc27501` (v0.0.7, 2026-10-19), and before that `8a70f7f4` (v0.0.5-win-preview) with the hotfix
+- Pinned commit: `c538883` (2026-11-28, tag v0.1.0-hotfix; v0.1.0 is `a0b75c3` + `3913439`): `windows/shaders/`
+  (rdna4, passes, renodx, renodx-prep, renodx-fast), `windows/build/` (build_network.py, arch), `windows/data/aco/`
+  (records, int4, shell-aliases) and `windows/src/core/` as upstream has them, apart from the local patches below and
+  the files Sync to v0.1.0-hotfix keeps as they were (`nr_runtime.cpp/.hpp`, `nrvk.hpp`, `nr_pal_binary.hpp`,
+  `nr_pipeline_binary.hpp`, `nr_gpu_arch.hpp`), and the Linux network ACO is made from (`linux/build/build_network.py`,
+  `linux/shaders/rdna4`, `linux/shaders/passes`) and `linux/data/` (CC_SILVER_AARDWOLD_OPTIMIZED, -balanced, -ultra,
+  CC_SMALL_FP8_OPTIMIZED, -ultra) from the same tag
+- Before it: `931c50f` (v0.0.8.3, 2026-11-08) with the core fixes of `9503f6b` (v0.0.9), `c53878b` (v0.0.8.2, 2026-11-02; v0.0.8.1 is `339938c`), `cc27501` (v0.0.7, 2026-10-19), and before that `8a70f7f4` (v0.0.5-win-preview) with the hotfix
   `f35f00f` and `windows/src/core/` from `ab00d2b` (v0.0.6-win-preview-alpha)
 - `linux/package/model-tools/` is still from `791b046` (v0.0.1); the model it makes has not changed
 - Licence: MIT, `LICENSE` beside this file
@@ -123,6 +123,99 @@ The new passes are in both `build_network.py` `RUNTIME` lists.
     are byte-identical). At push_base 1 every prologue and splice is byte-identical to the
     adapter before (`tools/aco-records/test-pal.cmd`: 199 gfx12 prologues = rdna3-k6's, 265 = dd989104c's, and the
     40000 random gfx11/gfx10.3 layouts now also at push_base 1-3).
+
+36. (0.1.0 sync) `nr_runtime.cpp`/`.hpp` stay ours (0.0.7's composition, patch 25) and take only this of upstream's
+    0.0.9 to 0.1.0-hotfix: CC_SMALL_FP8_OPTIMIZED as `RuntimeConfig::network = 2` with `RuntimeConfig::layers` for its
+    level (`Runtime::small_fp8_optimized()`, `layers()` now outside NR_INT4), at our places (`dlssnr-amd/aco/
+    small-optimized`, `-performance`, `-ultra`; weights `aco-cache/dlssnr-small-optimized.nrb`, `-int4.nrb`,
+    `-int4-sink.nrb`; pipeline caches `aco-cache/pipeline-small-optimized*.nrb`, the int4 level's in its folder); Style
+    Grade Acceleration (`set_style_grade_acceleration`, `style_grade_accelerated`, `style_grade_active`, the
+    `*_grade_accel` twins of the graph's post block and the temporal posts); `EngineFrame::history`, blitted into the bound
+    history image before the pass when the gate is open (Passes (fast) Interleaved); `NetworkModel` renamed
+    (SilverAardwold, SmallFp8) with the upstream headers. Not taken from upstream's runtime: the history rotation, the
+    network split (frame reuse), Pre history, the read-only game folder (`writable_under`), `--lazy-images`, the D3D12
+    plan and the GPU architecture value (`HostDevice::arch`).
+37. (0.1.0 sync) `nr_runtime.cpp` `make_int4_weights(..., small_fp8, sink)`: CC_SMALL_FP8_OPTIMIZED's plan at 3840x2160 and
+    `vit-sink/`, as upstream's `dlssnr-int4-weights --network CC_SMALL_FP8_OPTIMIZED [--sink]`, for the host to make them
+    at first use (upstream's installer makes them).
+38. (0.1.0 sync) `nr_renodx.cpp` `Stage::Stage`: the pipelines' robustness off where the driver has the feature, as before
+    (upstream 0.1.0 takes `HostDevice::pipeline_robustness`, the device's enabled feature; nrvk.hpp keeps ours, so the
+    stage follows it). And a cast for MSVC in the Interleaved depth view (`VkImageAspectFlags`).
+39. `nr_runtime.cpp` (int4 level): CC_SILVER_AARDWOLD_OPTIMIZED Ultra Performance runs at Performance when the C=256
+    persistent runs are off (`NR_NO_PERSIST`, or `NR_PERSIST_LEVELS` without 256). RDNA4's `int4-ultra` set has no
+    plain fswin256 without `NR_SWQ4` (upstream gave RDNA3 one, route `q`, not RDNA4, still so in 0.1.1-hotfix), so
+    the decoder's C=256 layers (b49-b55, no int4 QKV tables) stay off it only inside their persistent run; without it
+    the int4 QKV guard refused the build ("b49@fswin256 ... b55@fswin256"). Seen on an RX 9060 XT with a leftover
+    NR_NO_PERSIST from a diagnostic.
+
+### Sync to v0.1.0-hotfix (2026-11-29)
+
+Upstream v0.1.0 (`a0b75c3`, `3913439`) and its hotfix (`c538883`) over v0.0.9 (`9503f6b`). Merged three ways (base
+`931c50f`, ours, theirs) over the vendored paths; every local patch kept (1-35), none made unnecessary. Taken as
+upstream has it:
+- CC_SMALL_FP8_OPTIMIZED in place of CC_SMALL_FP8_EXPERIMENTAL (see its section): `linux/shaders/rdna4/
+  pipelines-CC_SMALL_FP8_OPTIMIZED*.json`, `vit_kvpool.comp`, `vit_attn.comp` `NR_VKPOOL` / `NR_VTAIL`, `nr_graph.cpp`'s
+  ViT pooling, tail and sink rasters, `linux/data/CC_SMALL_FP8_OPTIMIZED*`, 14 new default and 21 new int4 ACO records;
+- the networks' folders and overlays by codename (`linux/data/CC_SILVER_AARDWOLD_OPTIMIZED*`, `pipelines-<codename>.json`,
+  `build_network.py --network`); the build keeps the game-side names it had (`aco/optimized`, `int4`, `int4-performance`,
+  `int4-ultra`), so the payload and the host stay as they were for CC_SILVER_AARDWOLD_OPTIMIZED;
+- Style Grade Acceleration: `include/nr_style_grade_closed.glsl`, `NR_STYLE_GRADE=2`, the `accel_add` of pipelines.json,
+  the hotfix's shell aliases for `temporal_post_fp32h16_grade_accel` / `_hp_grade_accel` (without them ACO had the driver
+  compile Linux SPIR-V and the game closed at NR's first build); `windows/build/build_network.py` builds the `_grade_accel`
+  twins where the table has `accel_add` (the RDNA3 and RDNA2 tables have none: those networks keep the table form);
+- the RenoDX stage (`nr_renodx.*`, `nr_fast_passes.hpp`, `windows/shaders/renodx*`): Passes (fast) Interleaved with its two
+  presets and depth check (`il*.comp`), the method numbering 0 Interleaved .. 4 Edit strength, Preprocess fused with
+  RenoDX's SDR encode and decode (`renodx_prep_fused`), the reduced-resolution upsample folded into the decode / resolve
+  (`legacy_decode_up`, `v6_resolve_commit_up`), images made on first use, Pre / Post history and frame reuse settings
+  (not used here), the neutral SDR residual bound and the display-white clamp in `renodx_prep.comp`;
+- headers the DLL does not use or uses as they are: `nr_ini_network.hpp` (codenames, levels), `nr_ini_int4.hpp`
+  (`[<codename>] Layers`), `nr_native_plan*` (renamed), `nr_build_cfg.hpp`, `nr_gpu_completion.hpp`, `nr_control_shared.hpp`,
+  `nr_device_features.hpp`, `nr_path_win.hpp`, `nr_renodx_keys.hpp`; `windows/src/tools/nr_int4_weights.cpp`.
+
+Kept ours: `nrvk.hpp` (upstream's changes are the GPU architecture value and the robustness flag), `nr_pal_binary.hpp`
+and `nr_pipeline_binary.hpp` (unchanged upstream since 0.0.9; what is left is its RDNA3 bundle's `record_reference` and
+the machine check that refuses gfx10.3), `nr_gpu_arch.hpp` (the host picks RDNA4 / RDNA3 / RDNA2, patch 31), our
+`windows/build/build_network.py` (`--tree`, `--int8`, `a.define` on the variants) with the `_grade_accel` loop added, and
+`unroll_glsl.py` (patch 14).
+
+Not taken: upstream's host (`windows/src/pe/`: the D3D12 passthrough, NR Control, HUD FIX, frame generation following,
+OpenRR coexistence, read-only game folders, the MV subrect key and create sizes of its NGX route), frame reuse
+(`nr_frame_reuse*`, `windows/shaders/frame-reuse`: it delays the inputs of the frame generation it follows - XeSS FG, FSR
+FG, DLSS-G - and splits the network over two frames; OptiScaler's OpenFG, XeFG and FSR FG are not followed here, so it
+stays off), its RDNA3 network (`windows/data/aco/rdna3`), the explicit GPU architecture (`nr_gpu_arch.hpp`,
+`nr_gpu_arch_ids.hpp`), the history rotation, wilsjo2 and HUD FIX shaders, the 32-bit add-on, packaging.
+
+Host (`MochizukiNrRuntime.cpp`, OptiScaler): `MochizukiSmallOptimizedLayers` (0 Quality, 2 Performance, 3 Ultra
+Performance; `MochizukiNrControls::small_optimized_layers`), `MochizukiStyleGradeAcceleration` (default on, as upstream's;
+`style_grade_accel`), `MochizukiRenoFastMethod` 4 = Interleaved (the keys keep 0 Extrapolation .. 3 Edit strength; the host
+maps them to the stage's numbering), `MochizukiRenoFastInterleavedPasses` / `Preset` / `Depth`. The stage's Network call
+hands the network Interleaved's history and vectors (`Stage::network_motion`) and leaves Intensity and the grade to the
+stage when it asks (`raw`); the stage gets the game's depth and the grade's state.
+
+Data the build makes (against the rc-0.7.0 build, every file of `dlssnr-amd`): shaders-rdna3, shaders-rdna2,
+shaders-rdna2-int8, aco-gfx11, aco/shaders, aco/optimized, int4, int4-performance, int4-ultra and the 110 files of
+`shaders\` byte-identical; `shaders\renodx\renodx_prep.spv` changed (the Preprocess changes above); new: the
+`*_grade_accel` files, the Interleaved and fused stage shaders, `aco/small-optimized*`; `aco/experimental` gone. Every
+network SPIR-V of every ACO folder has its upstream record (aco 66, optimized 70, int4 82, int4-performance 84,
+int4-ultra 84, small-optimized 67, -performance 68, -ultra 78). `prewarm\manifest.txt` made again (124 files in
+`shaders\`); the RDNA3 and RDNA2 lists stay (their folders did not change).
+
+Harness (RX 9070 XT, `tools/rx7000-kit/mz_e2e.cpp`, test.png, 40 frames, pan 8 px a frame), against the 0.7.0 candidate
+(Cyberpunk's DLL and folder) or, forced, the rc-0.7.0 build:
+- RDNA4 small and 310.8 model, 720p, 1080p and 4K, driver compiler and ACO, RGBA16F frame: byte-identical (12 of 12);
+  R10G10B10A2 (SDR, ACO): byte-identical (5 of 6; the 310.8 model at 4K is not deterministic run to run in the candidate
+  either: 8 outputs in 8 runs);
+- Style grade, table form: byte-identical; closed form (the default): 110.7-112.1 dB from it, 0.02% of the pixels;
+- CC_SILVER_AARDWOLD_OPTIMIZED Ultra Performance, 720p to 4K: byte-identical; CC_SMALL_FP8_OPTIMIZED, network time
+  Quality / Performance / Ultra Performance (CC_SMALL_FP8; the candidate's experimental): 720p 2.92 / 2.77 / 2.53 ms
+  (3.28; 2.89), 1080p 5.15 / 4.85 / 4.57 (5.98; 5.20), 1440p 8.52 / 8.24 / 7.86 (9.75; 8.53), 4K 17.92 / 16.26 / 15.42
+  (20.95; 18.20); 46.8-48.3 / 44.6-48.2 / 42.3-44.8 dB from CC_SMALL_FP8 (the experimental network 45.9-47.0);
+- Preprocess filmic and neutral (RGBA16F) and filmic (SDR): byte-identical; neutral SDR 70.4 dB (0.14% of the pixels):
+  the residual bound; Passes (fast) Extrapolation, Feedback, Hybrid, Edit strength: byte-identical; Interleaved (presets 1
+  and 2, 3 and 5 passes): +0.02-0.09 ms over one pass; 3 runs alike, but one pair of runs at 3 passes 50 dB apart (as
+  one Extrapolation run of the candidate's line: the stage at 1080p RGBA16F is not always deterministic);
+- forced RDNA3 and RDNA2 FP16 / INT8, 1152x648 and 1080p, ACO off and on: byte-identical (12 of 12); their pipeline
+  checks (forced, layout probes off) pass with the stage's new shaders: RDNA3 119 of 119, RDNA2 105 of 105.
 
 ### Sync to v0.0.9, core only (2026-11-16)
 
@@ -417,7 +510,10 @@ Harness (as above, ACO on), default / int4: 1080p 10.1 / 9.2 ms, 1280x720 5.9 / 
 picture is 39-41 dB from the default network's, 0.6-0.8% darker on average. A switch in a running session: the int4
 network ready in 4.5 s, the frames on the old one meanwhile. First int4 build 23 s (the imports), then 4.7 s.
 
-## CC_SMALL_FP8_EXPERIMENTAL (OptiScaler's `MochizukiExperimental`)
+## CC_SMALL_FP8_EXPERIMENTAL (OptiScaler's `MochizukiExperimental`, until 0.1.0)
+
+Since v0.1.0 `MochizukiExperimental` runs CC_SMALL_FP8_OPTIMIZED (below); this section is how the experimental
+network was.
 
 Upstream's fourth network (0.0.8, Windows since 0.0.8.1, at the same `c53878b`; no newer release on 2026-11-05): the 310.9
 small model made faster, in FP8 like it, ACO's machine code only, so RX 9000 only. ReLU as the Swin MLP activation
@@ -461,6 +557,27 @@ Performance, default 3 as upstream's), both part of the network key. On the buil
 with upstream's added entries) and, for a level with int4 layers, `aco-cache/dlssnr-optimized-int4.nrb` with
 `nr::make_int4_weights` and `int4-ultra/`, kept when its SHA-256 is upstream's. Anything missing: the core runs
 CC_SILVER_AARDWOLD, or the network at Quality, and logs why. `MochizukiNrInfo::optimized` is 1 + the level running.
+
+## CC_SMALL_FP8_OPTIMIZED (OptiScaler's `MochizukiExperimental` + `MochizukiSmallOptimizedLayers`)
+
+Upstream's network of v0.1.0, CC_SMALL_FP8_EXPERIMENTAL's successor (see Sync to v0.1.0-hotfix), ACO's machine code only,
+RX 9000. Three levels ([CC_SMALL_FP8_OPTIMIZED] Layers, OptiScaler's `MochizukiSmallOptimizedLayers`): Quality (0 or 1,
+the default) the experimental network's changes; Performance (2) also fixed attention on the pre block and, from 4K-class
+ViT rasters, pooled keys and values in some ViT heads (`vit_kvpool.comp`, `NR_VKPOOL`); Ultra Performance (3)
+Performance with the ViT's FFN and QKV in int4, with tables of their own at the 1440p-class rasters whose ViT padding is
+all the image's edge (`vit-sink`). Every level stops the ViT at the first token tile past the image's rows where the
+padding allows (`NR_VTAIL`, byte for byte the full computation). The build (`tools/build-mochizuki-runtime.cmd`) writes
+`dlssnr-amd/aco/small-optimized/` (Quality's SPIR-V, `CC_SMALL_FP8_OPTIMIZED.delta`, `CC_SMALL_FP8_OPTIMIZED.bin.sha256`),
+`aco/small-optimized-performance/` and `aco/small-optimized-ultra/` (its SPIR-V, `vit/`, `vit-sink/`, `settings.txt`
+and the two int4 hashes): under `aco\` so that the installer's payload takes them as it takes `aco\optimized` (three
+folder levels). The records are upstream's (aco/records and aco/int4/records).
+
+The host (`MochizukiNrRuntime.cpp` `MakeSmallOptimizedWeights`, builder thread) makes `aco-cache/dlssnr-small-optimized.nrb`
+from `dlssnr-small.bin` and the difference (the experimental network's code, upstream's hash), and at Ultra Performance
+`aco-cache/dlssnr-small-optimized-int4.nrb` and `-int4-sink.nrb` with `nr::make_int4_weights(..., small_fp8, sink)`
+(upstream's install-time `dlssnr-int4-weights --network CC_SMALL_FP8_OPTIMIZED [--sink]`, run in the DLL), each kept when
+its SHA-256 is upstream's. Without the int4 weights the level drops to Performance; without the sink ones the core runs
+Performance at those rasters and says so. `MochizukiNrInfo::experimental` is 1 + the level running.
 
 ## NR's place (OptiScaler's `MochizukiPlacement`)
 
@@ -591,7 +708,7 @@ Local patches:
     name, grid, push constants as pushed and bindings (`capture.txt`, `buf<k>.bin`), so `tools\rx7000-diag3\kreplay`
     can run that one dispatch again. Without `MZ_KCAP` nothing is created or recorded.
 21. The sequence check and the RDNA3 barrier choice (RX 7000 kit 4): `nr_runtime.cpp` `Impl::SeqDiag`,
-    `Impl::sync_barrier`, `windows/src/core/seq_scrub.comp` (embedded by `toolsuild-mochizuki-runtime.cmd`), and in
+    `Impl::sync_barrier`, `windows/src/core/seq_scrub.comp` (embedded by `tools\build-mochizuki-runtime.cmd`), and in
     the host `MZ_ONE_QUEUE=1` (no second queue for the builds). With `MZ_SEQ=<dir>` the buffers the network writes are
     copied before dispatch `MZ_SEQ_FROM` (1) of recording `MZ_SEQ_FRAME` (3), what each dispatch ran (pipeline, set,
     push, grid) is kept, and at the next recording, the device idle, every dispatch i up to the one before the post
@@ -898,11 +1015,12 @@ CHANGELOG of a GPL-3.0 RDNA2 port of the DLSS network; none of its code was read
 `dlssnr-amd\shaders\` (with `renodx\`), `dlssnr-amd\shaders-rdna3\` (53 network, 11 temporal, 16 runtime) and
 `shaders-rdna2\` (40 network, 11 temporal, 16 runtime) to `out` (default `exports\mochizuki-runtime`).
 
-The shader folder has 55 network, 6 temporal and 16 runtime pipelines (v0.0.8.2 and the local passes;
-`runtime\FidelityFX-FSR1-LICENSE.txt` beside the FSR 1 EASU in `runtime_upscale`) and 30 RenoDX files, 113 files. The prewarm list
+The shader folder has 56 network, 7 temporal and 16 runtime pipelines (v0.1.0 with the `_grade_accel` twins and the
+local passes; `runtime\FidelityFX-FSR1-LICENSE.txt` beside the FSR 1 EASU in `runtime_upscale`) and 39 RenoDX files,
+124 files (113 before v0.1.0). The prewarm list
 (`dlssnr-amd\prewarm\manifest.txt`) must be made again whenever the shaders change: with ACO off (it is skipped with
 ACO on), run the runtime once at 720p, 1080p, 1440p and 3840x2160 and once at 1080p with the 310.8 model, from an
-empty `prewarm\`, and take the list it writes: 38 pipelines for v0.0.7 and for v0.0.8.2
+empty `prewarm\`, and take the list it writes: 40 pipelines for v0.1.0 (the sync's prewarm.ps1), 38 for v0.0.7 and for v0.0.8.2
 (`exports/mochi0082-verify/prewarm.ps1` in the sync's worktree). The 0.5.5 list had 33: it lacked `ffwd3w`,
 `gemmprojw` and `gemmvqkvnorm` (the larger extents and the 310.8 model) besides the two new Style grade pipelines.
 The FP16 networks have lists of their own, which their first start needs (local patch 32): `prewarm\manifest-rdna2.txt`

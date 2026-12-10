@@ -1,0 +1,48 @@
+OpenNR-OptiScaler 0.7.2 - ninmeng V21 migration report
+======================================================
+
+Target: OpenNR-OptiScaler 0.7.2
+Base: user-uploaded OpenNR-OptiScaler-0.7.2-opennr.zip
+Migration references: V20 source archive and the V20 ANR / NR localization patches from this conversation.
+
+Migrated items
+--------------
+1. ANR custom DLSSG Provider support:
+   - custom/<provider>/dlssg/nvngx_dlssg.dll discovery, with fallback to another DLL in the dlssg folder.
+   - Dynamic provider list in the Frame Generation menu.
+   - Provider DLL loading through NtdllProxy / PluginApi.
+   - CustomProvider enum sentinel and persisted provider name state.
+   - New Nvngx_Custom.cpp / Nvngx_Custom.h / CustomProviders.h files registered in the project.
+2. NR Chinese localization:
+   - V20 keys.inl and zh-CN.inl additions merged into the 0.7.2 locale files.
+   - Mochizuki dynamic labels and the additional NR strings carried forward.
+   - Interleaved -> 交错处理 and related Interleaved strings retained.
+3. QQ entry: https://qm.qq.com/q/6SGCQgAIwg
+4. Download entry: https://pan.quark.cn/s/8268c09da51c?pwd=JLXU
+5. Purple theme accent values: R=0.576, G=0.00, B=1.00.
+6. Menu title: AMD-DLSS5-NR-30X-OptiScalerv21.0-ninmeng-完全免费
+
+Integration safeguards
+----------------------
+- Merged V20 changes into 0.7.2 using three-way merges against the V20 base; did not replace the 0.7.2 tree wholesale.
+- Preserved the 0.7.2 versions of files outside the migration scope.
+- Renamed the custom enum member to CustomProvider consistently to avoid the earlier Custom macro collision.
+- Updated OptiScaler.vcxproj and .filters for the new custom provider files.
+- Repaired four pre-existing missing closing tags in the 0.7.2 OptiScaler.vcxproj.filters XML so the filters file parses.
+- Added /utf-8 settings carried from the V20 localization patch.
+
+Static validation
+-----------------
+- OptiScaler.vcxproj XML: valid.
+- OptiScaler.vcxproj.filters XML: valid.
+- No merge conflict markers were introduced in migrated files.
+- No remaining FGNvngxReplacement::Custom enum references; CustomProvider is used.
+- Locale key count: 1,926; zh-CN entries: 1,925 parsed entries. The apparent first-key difference is the UTF-8 BOM on the existing [editing] entry, which is present in zh-CN.inl.
+- Required title, QQ URL, download URL, purple theme values, and custom-provider project source registration were found.
+
+Not yet verified
+----------------
+- This package has not been compiled with MSVC / Visual Studio.
+- The custom provider DLL loading and frame-generation runtime behavior have not been tested in a game.
+- The complete NR UI has not been visually checked at runtime for remaining untranslated text or font rendering.
+- A successful static merge is not a substitute for a Release x64 build and runtime validation.

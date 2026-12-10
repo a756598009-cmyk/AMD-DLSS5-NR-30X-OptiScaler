@@ -1,4 +1,6 @@
 #include "pch.h"
+#include <framegen/openfg/OpenFG_Pacer.h>
+#include <framegen/openfg/OpenFG_StallWatch.h>
 #include "wrapped_swapchain.h"
 #include <hooks/DxgiSwapchainSizing.h>
 
@@ -11,10 +13,12 @@
 #include <dlssnr/backend/Selector.h>
 #include <dlssnr/amd/AmdBridge.h>
 #include <dlssnr/amd/AmdPreSr.h>
+#include <dlssnr/amd/PresentExperimental.h>
 #include <dlssnr/submission/SubmissionHooks.h>
 #include <with_dx12/dx11_with_dx12_sync.h>
 
 #include <menu/menu_overlay_dx.h>
+#include <menu/menu_overlay_base.h>
 
 #include <misc/FrameLimit.h>
 #include <misc/DeferredRelease.h>
@@ -177,6 +181,85 @@ static void UpdateOutputColorSpace(DXGI_COLOR_SPACE_TYPE colorSpace)
              magic_enum::enum_name(info.dxgiColorSpace), magic_enum::enum_name(info.transfer),
              magic_enum::enum_name(info.primaries), magic_enum::enum_name(info.range),
              magic_enum::enum_name(info.model), info.valid);
+}
+
+// Menu draws on the last presenting window, other windows' swapchains must not tear it down.
+// Without the overlay menu the cleanup only stops FG, which the game's swapchain still needs
+static bool HasMenu(IDXGISwapChain* swapchain, HWND hwnd)
+{
+    auto& state = State::Instance();
+    return MenuOverlayBase::Handle() == hwnd ||
+           (!Config::Instance()->OverlayMenu.value_or_default() &&
+            (state.currentSwapchain == swapchain || state.currentWrappedSwapchain == swapchain));
+}
+
+// NR without upscaling still lets go of the backbuffer it holds on any resize, as before
+static void CleanupMenu(IDXGISwapChain* swapchain, HWND hwnd)
+{
+    if (HasMenu(swapchain, hwnd))
+        MenuOverlayDx::CleanupRenderTarget(true, hwnd);
+    else
+        AmdPresentExperimental::BeforeResize();
+}
+
+// References to each buffer held outside the swapchain (" 3 3 3") and their sum
+static UINT BufferReferences(IDXGISwapChain* sc, std::string& list)
+{
+    UINT total = 0;
+    DXGI_SWAP_CHAIN_DESC d {};
+
+    if (sc->GetDesc(&d) == S_OK)
+        for (UINT i = 0; i < d.BufferCount && i < 16; ++i)
+        {
+            IUnknown* b = nullptr;
+
+            if (sc->GetBuffer(i, IID_PPV_ARGS(&b)) == S_OK && b != nullptr)
+            {
+                const auto n = b->Release();
+                total += n;
+                list += std::format(" {}", n);
+            }
+        }
+
+    return total;
+}
+
+// Where an inline hook at fn jumps to (jmp rel32, jmp [rip+x], mov rax,imm64 + jmp rax), or nullptr
+static uint8_t* HookJump(uint8_t* p)
+{
+    __try
+    {
+        if (p[0] == 0xE9)
+            return p + 5 + *(int32_t*) (p + 1);
+        if (p[0] == 0xFF && p[1] == 0x25)
+            return *(uint8_t**) (p + 6 + *(int32_t*) (p + 2));
+        if (p[0] == 0x48 && p[1] == 0xB8 && p[10] == 0xFF && p[11] == 0xE0)
+            return *(uint8_t**) (p + 2);
+    }
+    __except (EXCEPTION_EXECUTE_HANDLER)
+    {
+    }
+
+    return nullptr;
+}
+
+// The modules a call through a vtable slot passes: vtable owner, then each patched jump ("dxgi.dll -> DiscordHook64.dll")
+static std::string MethodOwners(IUnknown* object, int slot)
+{
+    auto p = (*reinterpret_cast<uint8_t***>(object))[slot];
+    std::string chain = Util::WhoIsTheCaller(p);
+
+    for (int hop = 0; hop < 4; ++hop)
+    {
+        p = HookJump(p);
+
+        if (p == nullptr)
+            break;
+
+        chain += " -> " + Util::WhoIsTheCaller(p);
+    }
+
+    return chain;
 }
 
 static void WaitForGPUIdle(IUnknown* object)
@@ -521,10 +604,119 @@ static HRESULT LocalPresent(IDXGISwapChain* pSwapChain, UINT SyncInterval, UINT 
         AmdPreSr::NgxPresentBefore(pSwapChain, pDevice);
 
     // swapchain present
+    const auto presentStart = std::chrono::steady_clock::now();
+
+    // OpenFG as the game's DLSS-FG at 3X and up: Streamline presents every generated frame itself, and above what the
+    // display takes a present waited 200 ms for the swapchain (4X+, Cyberpunk, 165 Hz), holding the game's next real
+    // frame. A present that would wait is dropped instead (the next one shows a newer frame), so the real frame is
+    // never held; the frame latency is raised once so Streamline's own waits have room for the frames in flight.
+    // (the OpenFG pacer's own presents, 4X and up, wait on the CPU in its thread instead)
+    const bool openFgMulti = willPresent && State::Instance().activeFgNvngx == FGNvngxReplacement::OpenFG &&
+                             State::Instance().dlssgDetectedInterpolationCount >= 2 && !OpenFG::PacerPresenting();
+
+    if (openFgMulti)
+    {
+        static IDXGISwapChain* raised = nullptr;
+
+        if (raised != pSwapChain)
+        {
+            raised = pSwapChain;
+            IDXGISwapChain2* sc2 = nullptr;
+            DXGI_SWAP_CHAIN_DESC d {};
+            pSwapChain->GetDesc(&d);
+
+            if ((d.Flags & DXGI_SWAP_CHAIN_FLAG_FRAME_LATENCY_WAITABLE_OBJECT) &&
+                pSwapChain->QueryInterface(IID_PPV_ARGS(&sc2)) == S_OK)
+            {
+                UINT before = 0;
+                sc2->GetMaximumFrameLatency(&before);
+                const auto hr = before < 16 ? sc2->SetMaximumFrameLatency(16) : S_OK;
+                LOG_INFO("OpenFG: swapchain frame latency {} -> 16 ({:X}), {} buffers", before, (UINT) hr, d.BufferCount);
+                sc2->Release();
+            }
+        }
+
+        Flags |= DXGI_PRESENT_DO_NOT_WAIT;
+
+        static bool told = false;
+        if (!told)
+        {
+            told = true;
+            void* fn = (*reinterpret_cast<void***>(pSwapChain))[8]; // IDXGISwapChain::Present
+            HMODULE mod = nullptr;
+            wchar_t name[MAX_PATH] = L"?";
+            if (GetModuleHandleExW(GET_MODULE_HANDLE_EX_FLAG_FROM_ADDRESS | GET_MODULE_HANDLE_EX_FLAG_UNCHANGED_REFCOUNT,
+                                   (LPCWSTR) fn, &mod))
+                GetModuleFileNameW(mod, name, MAX_PATH);
+            LOG_INFO("OpenFG: the swapchain's Present at {} is in {}", fn, wstring_to_string(name));
+        }
+    }
+
+    // OpenFG: a present that takes long gets its call stacks logged (where the 4X+ wait was)
+    const bool watchStall = willPresent && State::Instance().openFgActive;
+
+    if (watchStall)
+        OpenFG::StallWatch::Begin();
+
     if (pPresentParameters == nullptr)
         presentResult = pSwapChain->Present(SyncInterval, Flags);
     else
         presentResult = ((IDXGISwapChain1*) pSwapChain)->Present1(SyncInterval, Flags, pPresentParameters);
+
+    if (watchStall)
+        OpenFG::StallWatch::End();
+
+    if (openFgMulti)
+    {
+        static uint32_t dropped = 0, shown = 0;
+        static auto window = std::chrono::steady_clock::now();
+
+        if (presentResult == DXGI_ERROR_WAS_STILL_DRAWING)
+            ++dropped, presentResult = S_OK;
+        else
+            ++shown;
+
+        if (std::chrono::steady_clock::now() - window > std::chrono::seconds(5))
+        {
+            if (dropped > 0)
+                LOG_INFO("OpenFG: last 5 s: {} presents shown, {} dropped instead of waiting", shown, dropped);
+
+            dropped = shown = 0;
+            window = std::chrono::steady_clock::now();
+        }
+    }
+
+    // OpenFG under the game's DLSS-FG at 3X and up: presents that block (the swapchain full, the display behind)
+    if (willPresent && State::Instance().activeFgNvngx == FGNvngxReplacement::OpenFG &&
+        State::Instance().dlssgDetectedInterpolationCount >= 2)
+    {
+        const double ms =
+            std::chrono::duration<double, std::milli>(std::chrono::steady_clock::now() - presentStart).count();
+        static int logged = 0;
+        static auto window = std::chrono::steady_clock::now();
+
+        if (std::chrono::steady_clock::now() - window > std::chrono::seconds(10))
+            logged = 0, window = std::chrono::steady_clock::now();
+
+        if (ms > 30.0 && logged++ < 20)
+        {
+            DXGI_SWAP_CHAIN_DESC d {};
+            pSwapChain->GetDesc(&d);
+            UINT latency = 0;
+            IDXGISwapChain2* sc2 = nullptr;
+
+            if (pSwapChain->QueryInterface(IID_PPV_ARGS(&sc2)) == S_OK)
+            {
+                sc2->GetMaximumFrameLatency(&latency);
+                sc2->Release();
+            }
+
+            LOG_WARN("OpenFG: present took {:.1f} ms (sync {}, flags {:X}; swapchain {} buffers, flags {:X}, swap effect {}, "
+                     "max latency {}, tid {})",
+                     ms, SyncInterval, Flags, d.BufferCount, d.Flags, (int) d.SwapEffect, latency,
+                     GetCurrentThreadId());
+        }
+    }
 
     if (willPresent)
         AmdPreSr::NgxPresentAfter(pSwapChain, presentResult);
@@ -693,7 +885,20 @@ WrappedIDXGISwapChain4::WrappedIDXGISwapChain4(IDXGISwapChain* real, IUnknown* p
 
     CheckForHdrOutput();
 
-    LOG_INFO("{} created, real: {:X}, refCount: {}", _id, (UINT64) real, refCount);
+    // the buffers' reference counts before anyone takes them: the baseline of the counts logged when it goes
+    std::string buffers;
+    {
+        DXGI_SWAP_CHAIN_DESC d {};
+        if (_real->GetDesc(&d) == S_OK)
+            for (UINT i = 0; i < d.BufferCount && i < 16; ++i)
+            {
+                IUnknown* b = nullptr;
+                if (_real->GetBuffer(i, IID_PPV_ARGS(&b)) == S_OK && b != nullptr)
+                    buffers += std::format(" {}", b->Release());
+            }
+    }
+
+    LOG_INFO("{} created, real: {:X}, refCount: {}, buffer references:{}", _id, (UINT64) real, refCount, buffers);
 
     // Enable proxies only when ECL can unwrap them, including submissions BEFORE the first Evaluate.
     // ArmCreate at HookToDevice keeps ProxyWrap off so Streamline/device boot stays unwrapped.
@@ -831,7 +1036,12 @@ ULONG STDMETHODCALLTYPE WrappedIDXGISwapChain4::Release()
         OwnedLockGuard lock(_localMutex, 999);
 #endif
 
-        MenuOverlayDx::CleanupRenderTarget(true, _handle);
+        // references to the buffers before OptiScaler lets go of its own (the menu's render targets): the difference
+        // to the count logged below is ours, the rest belongs to the game, Streamline and overlays
+        std::string before;
+        BufferReferences(_real, before);
+
+        CleanupMenu(this, _handle);
 
         if (State::Instance().currentSwapchain == this)
             State::Instance().currentSwapchain = nullptr;
@@ -847,6 +1057,62 @@ ULONG STDMETHODCALLTYPE WrappedIDXGISwapChain4::Release()
 
             if (State::Instance().currentFGSwapchain != nullptr)
                 State::Instance().currentFGSwapchain = nullptr;
+        }
+
+        // What keeps a released swapchain alive (a new one for this window then fails with E_ACCESSDENIED): outside
+        // references to its buffers, or presents still queued behind GPU work that does not finish (its queue)
+        {
+            DXGI_SWAP_CHAIN_DESC d {};
+            std::string buffers;
+            const auto outside = BufferReferences(_real, buffers); // what remains without ours
+
+            ID3D12CommandQueue* queue = nullptr;
+            ID3D12Device* device = nullptr;
+            ID3D12Fence* fence = nullptr;
+            std::string queueState = "not D3D12";
+
+            if (_device != nullptr && _device->QueryInterface(IID_PPV_ARGS(&queue)) == S_OK &&
+                queue->GetDevice(IID_PPV_ARGS(&device)) == S_OK &&
+                device->CreateFence(0, D3D12_FENCE_FLAG_NONE, IID_PPV_ARGS(&fence)) == S_OK &&
+                queue->Signal(fence, 1) == S_OK)
+            {
+                const auto t0 = std::chrono::steady_clock::now();
+
+                while (fence->GetCompletedValue() < 1 && std::chrono::steady_clock::now() - t0 < std::chrono::milliseconds(500))
+                    std::this_thread::sleep_for(std::chrono::milliseconds(1));
+
+                queueState = fence->GetCompletedValue() >= 1
+                                 ? std::format("idle after {:.0f} ms", std::chrono::duration<double, std::milli>(
+                                                                           std::chrono::steady_clock::now() - t0)
+                                                                           .count())
+                                 : std::string("still busy after 500 ms (GPU work waiting on something)");
+            }
+
+            SAFE_RELEASE(fence);
+            SAFE_RELEASE(device);
+            SAFE_RELEASE(queue);
+            LOG_INFO("Swapchain {} going: buffer references outside the swapchain:{} (before OptiScaler's menu let go:{}); "
+                     "its queue {}",
+                     _id, buffers, before, queueState);
+
+            LOG_INFO("Swapchain {} methods: Release {}; Present {}; ResizeBuffers {}; Present1 {}", _id,
+                     MethodOwners(_real, 2), MethodOwners(_real, 8), MethodOwners(_real, 13), MethodOwners(_real, 22));
+
+            // Overlays that draw on the buffers (Discord's in-game overlay, through D3D11On12) keep them until a
+            // ResizeBuffers or a Present on this swapchain, neither of which comes once the game lets go of it: the
+            // swapchain stays alive and a new one for the window fails with E_ACCESSDENIED (Resident Evil Requiem
+            // turning DLSS-FG on from its menu, after Discord's overlay loaded). ResizeBuffers through its vtable runs
+            // their hooks, which drop the buffers before the call. One buffer is invalid for a flip model swapchain, so
+            // DXGI refuses the call itself: no new buffers, and no hook takes them again after a successful resize.
+            if (outside > 0 && _real->GetDesc(&d) == S_OK && d.SwapEffect >= DXGI_SWAP_EFFECT_FLIP_SEQUENTIAL &&
+                Config::Instance()->ResizeReleasedSwapchain.value_or_default())
+            {
+                const auto hr = _real->ResizeBuffers(1, 0, 0, DXGI_FORMAT_UNKNOWN, d.Flags);
+                std::string after;
+                BufferReferences(_real, after);
+                LOG_INFO("Swapchain {} going with buffers held elsewhere: ResizeBuffers on it {:X}, references after:{}",
+                         _id, (UINT) hr, after);
+            }
         }
 
         auto refCount = _foreignOwner != nullptr ? _foreignOwner->Release() : _real->Release();
@@ -871,7 +1137,11 @@ ULONG STDMETHODCALLTYPE WrappedIDXGISwapChain4::Release()
         }
         */
 
-        LOG_DEBUG("Real swapchain released, refCount: {}", refCount);
+        // something else still holds the real one: a new swapchain for this window fails with E_ACCESSDENIED
+        if (refCount > 0)
+            LOG_INFO("Real swapchain released by the wrapper, {} references still held elsewhere", refCount);
+        else
+            LOG_DEBUG("Real swapchain released, refCount: {}", refCount);
 
         delete this;
     }
@@ -1043,7 +1313,7 @@ HRESULT STDMETHODCALLTYPE WrappedIDXGISwapChain4::ResizeBuffers(UINT BufferCount
         State::Instance().fgChanged = true;
     }
 
-    MenuOverlayDx::CleanupRenderTarget(true, _handle);
+    CleanupMenu(this, _handle);
 
     State::Instance().scChanged = true;
 
@@ -1494,7 +1764,7 @@ HRESULT STDMETHODCALLTYPE WrappedIDXGISwapChain4::ResizeBuffers1(UINT BufferCoun
         State::Instance().fgChanged = true;
     }
 
-    MenuOverlayDx::CleanupRenderTarget(true, _handle);
+    CleanupMenu(this, _handle);
 
     State::Instance().scChanged = true;
 

@@ -238,13 +238,28 @@ bool Bridged(IDirect3DDevice9* game, IDirect3DSwapChain9* chain, HWND target, co
     std::lock_guard guard(lock);
     ComPtr<IDirect3DSwapChain9> implicit;
     D3DPRESENT_PARAMETERS params {};
-    if (FAILED(game->GetSwapChain(0, &implicit)) || (chain && implicit.Get() != chain) ||
-        (target && SUCCEEDED(implicit->GetPresentParameters(&params)) && params.hDeviceWindow &&
-         target != params.hDeviceWindow))
+    if (FAILED(game->GetSwapChain(0, &implicit)))
+    {
+        Native("native: the device has no swap chain 0");
         return false;
+    }
+    if (chain && implicit.Get() != chain)
+    {
+        Native("native: Present of an additional swap chain %p", chain);
+        return false;
+    }
+    if (target && SUCCEEDED(implicit->GetPresentParameters(&params)) && params.hDeviceWindow &&
+        target != params.hDeviceWindow)
+    {
+        Native("native: Present to window %p, the device's window is %p", target, params.hDeviceWindow);
+        return false;
+    }
     ComPtr<IDirect3DSurface9> back;
     if (FAILED(game->GetBackBuffer(0, 0, D3DBACKBUFFER_TYPE_MONO, &back)))
+    {
+        Native("native: no back buffer 0");
         return false;
+    }
     inPresent = true;
     const bool done = bridge.Present(game, back.Get(), source, dest);
     inPresent = false;
@@ -267,7 +282,9 @@ HRESULT STDMETHODCALLTYPE HookPresent(IDirect3DDevice9* device, const RECT* sour
 HRESULT STDMETHODCALLTYPE HookPresentEx(IDirect3DDevice9Ex* device, const RECT* source, const RECT* dest, HWND window,
                                         const RGNDATA* dirty, DWORD flags)
 {
-    if (!(flags & D3DPRESENT_DONOTFLIP) && Bridged(device, nullptr, window, source, dest))
+    if (flags & D3DPRESENT_DONOTFLIP)
+        Native("native: PresentEx with D3DPRESENT_DONOTFLIP");
+    else if (Bridged(device, nullptr, window, source, dest))
         return S_OK;
     const bool outer = !inPresent;
     inPresent = true;
@@ -341,20 +358,21 @@ HRESULT STDMETHODCALLTYPE HookResetEx(IDirect3DDevice9Ex* device, D3DPRESENT_PAR
 void HookDevice(IDirect3DDevice9* device, UINT interval)
 {
     std::lock_guard guard(lock);
+    Log("device %p created, its Present hooked", device);
     bridge.SetInterval(device, interval);
     auto table = *reinterpret_cast<void***>(device);
-    Replace(&table[17], reinterpret_cast<void*>(HookPresent), reinterpret_cast<void**>(&present9));
-    Replace(&table[16], reinterpret_cast<void*>(HookReset), reinterpret_cast<void**>(&reset9));
+    Hook(&table[17], reinterpret_cast<void*>(HookPresent), reinterpret_cast<void**>(&present9));
+    Hook(&table[16], reinterpret_cast<void*>(HookReset), reinterpret_cast<void**>(&reset9));
     ComPtr<IDirect3DSwapChain9> chain;
     if (SUCCEEDED(device->GetSwapChain(0, &chain)))
-        Replace(&(*reinterpret_cast<void***>(chain.Get()))[3], reinterpret_cast<void*>(HookChain),
+        Hook(&(*reinterpret_cast<void***>(chain.Get()))[3], reinterpret_cast<void*>(HookChain),
                 reinterpret_cast<void**>(&presentChain));
     ComPtr<IDirect3DDevice9Ex> ex;
     if (SUCCEEDED(device->QueryInterface(IID_PPV_ARGS(&ex))))
     {
         auto entries = *reinterpret_cast<void***>(ex.Get());
-        Replace(&entries[121], reinterpret_cast<void*>(HookPresentEx), reinterpret_cast<void**>(&present9Ex));
-        Replace(&entries[132], reinterpret_cast<void*>(HookResetEx), reinterpret_cast<void**>(&reset9Ex));
+        Hook(&entries[121], reinterpret_cast<void*>(HookPresentEx), reinterpret_cast<void**>(&present9Ex));
+        Hook(&entries[132], reinterpret_cast<void*>(HookResetEx), reinterpret_cast<void**>(&reset9Ex));
     }
 }
 // The window a new device presents to becomes borderless when the game asked for fullscreen.
@@ -391,12 +409,15 @@ void HookApi(IDirect3D9* api)
 {
     std::lock_guard guard(lock);
     if (!Setting(L"Enabled", true))
+    {
+        Native("[%ls] Enabled=false: every frame is presented natively", Section);
         return;
+    }
     auto table = *reinterpret_cast<void***>(api);
-    Replace(&table[16], reinterpret_cast<void*>(HookCreate), reinterpret_cast<void**>(&create9));
+    Hook(&table[16], reinterpret_cast<void*>(HookCreate), reinterpret_cast<void**>(&create9));
     ComPtr<IDirect3D9Ex> ex;
     if (SUCCEEDED(api->QueryInterface(IID_PPV_ARGS(&ex))))
-        Replace(&(*reinterpret_cast<void***>(ex.Get()))[20], reinterpret_cast<void*>(HookCreateEx),
+        Hook(&(*reinterpret_cast<void***>(ex.Get()))[20], reinterpret_cast<void*>(HookCreateEx),
                 reinterpret_cast<void**>(&create9Ex));
 }
 } // namespace

@@ -1,3 +1,4 @@
+#include <menu/i18n/MenuLocale.h>
 #pragma once
 
 #include "SysUtils.h"
@@ -73,7 +74,7 @@ class ScopedCollapsingHeader
         ImGui::BeginChild("##CollapsingHeaderChild", ImVec2(0, 0), ImGuiChildFlags_AutoResizeY,
                           ImGuiWindowFlags_NoScrollbar | ImGuiWindowFlags_NoScrollWithMouse);
 
-        _headerOpen = ImGui::CollapsingHeader(label, flags);
+        _headerOpen = ImGui::CollapsingHeader(MenuLocale::Label(label), flags);
         _active = true;
     }
 
@@ -251,6 +252,7 @@ class MenuCommon
     static void RenderActiveUpscalerSettings(RenderMenuContext& ctx);
     static void RenderUpscalerPicker(RenderMenuContext& ctx);
     static void RenderOpenRrModeCombo(RenderMenuContext& ctx);
+    static void RenderOpenSrPresetCombo(RenderMenuContext& ctx);
     static void RenderFrameGenerationSelection(RenderMenuContext& ctx);
     static void RenderFrameGenerationRuntimeSettings(RenderMenuContext& ctx);
     static void RenderFGModeSlider(RenderMenuContext& ctx, const char* label, int maxInterpolationCount,
@@ -317,4 +319,7 @@ class MenuCommon
     // them.
     static void FGOutputPresent();
     static void FGOutputPresents(bool presents);
+
+    // The frame rates the performance overlay shows (total, real), read by tests
+    inline static float shownFps = 0.0f, shownBaseFps = 0.0f;
 };

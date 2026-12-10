@@ -11,7 +11,9 @@
 #include "Nvngx_Arturs.h"
 #include "Nvngx_FFX.h"
 #include "Nvngx_Combo.h"
+#include "Nvngx_OpenFG.h"
 #include "Nvngx_Custom.h"
+#include <misc/CustomProviders.h>
 #include <imgui/ImGuiNotify.hpp>
 #include <nvsdk_ngx_vk.h>
 
@@ -40,7 +42,11 @@ IFGNvngx* Nvngx_FG::getProvider()
         _provider = std::make_unique<Nvngx_Combo>();
         break;
 
-    case FGNvngxReplacement::Custom:
+    case FGNvngxReplacement::OpenFG:
+        _provider = std::make_unique<Nvngx_OpenFG>();
+        break;
+
+    case FGNvngxReplacement::CustomProvider:
         State::Instance().activeFgNvngxCustom = State::Instance().fgNvngxCustom;
         _provider = std::make_unique<Nvngx_Custom>(State::Instance().activeFgNvngxCustom);
         break;
@@ -72,7 +78,7 @@ IFGNvngx* Nvngx_FG::getProvider()
                 return "Nukems";
             case FGNvngxReplacement::Combo:
                 return "Combo";
-            case FGNvngxReplacement::Custom:
+            case FGNvngxReplacement::CustomProvider:
                 return State::Instance().activeFgNvngxCustom.c_str();
             case FGNvngxReplacement::None:
             default:
@@ -280,13 +286,16 @@ NVSDK_NGX_Result Nvngx_FG::D3D12_GetScratchBufferSize(NVSDK_NGX_Feature InFeatur
 NVSDK_NGX_Result Nvngx_FG::D3D12_CreateFeature(ID3D12GraphicsCommandList* InCmdList, NVSDK_NGX_Feature InFeatureID,
                                                NVSDK_NGX_Parameter* InParameters, NVSDK_NGX_Handle** OutHandle)
 {
+    if (!OutHandle)
+        return NVSDK_NGX_Result_FAIL_InvalidParameter;
+
+    // A failed create leaves no handle, its callers can check it
+    *OutHandle = nullptr;
+
     auto* provider = getProvider();
 
     if (!provider)
         return NVSDK_NGX_Result_Fail;
-
-    if (!OutHandle)
-        return NVSDK_NGX_Result_FAIL_InvalidParameter;
 
     auto proxyHandle = new Nvngx_FG_Handle(lastIdCreated++ + NVNGX_PROVIDER_ID_OFFSET);
 
@@ -507,13 +516,16 @@ NVSDK_NGX_Result Nvngx_FG::VULKAN_GetScratchBufferSize(NVSDK_NGX_Feature InFeatu
 NVSDK_NGX_Result Nvngx_FG::VULKAN_CreateFeature(VkCommandBuffer InCmdBuffer, NVSDK_NGX_Feature InFeatureID,
                                                 NVSDK_NGX_Parameter* InParameters, NVSDK_NGX_Handle** OutHandle)
 {
+    if (!OutHandle)
+        return NVSDK_NGX_Result_FAIL_InvalidParameter;
+
+    // A failed create leaves no handle, its callers can check it
+    *OutHandle = nullptr;
+
     auto* provider = getProvider();
 
     if (!provider)
         return NVSDK_NGX_Result_Fail;
-
-    if (!OutHandle)
-        return NVSDK_NGX_Result_FAIL_InvalidParameter;
 
     auto proxyHandle = new Nvngx_FG_Handle(lastIdCreated++ + NVNGX_PROVIDER_ID_OFFSET);
     auto result = provider->VULKAN_CreateFeature(InCmdBuffer, InFeatureID, InParameters, &proxyHandle->nativeHandle);
@@ -529,13 +541,16 @@ NVSDK_NGX_Result Nvngx_FG::VULKAN_CreateFeature1(VkDevice InDevice, VkCommandBuf
                                                  NVSDK_NGX_Feature InFeatureID, NVSDK_NGX_Parameter* InParameters,
                                                  NVSDK_NGX_Handle** OutHandle)
 {
+    if (!OutHandle)
+        return NVSDK_NGX_Result_FAIL_InvalidParameter;
+
+    // A failed create leaves no handle, its callers can check it
+    *OutHandle = nullptr;
+
     auto* provider = getProvider();
 
     if (!provider)
         return NVSDK_NGX_Result_Fail;
-
-    if (!OutHandle)
-        return NVSDK_NGX_Result_FAIL_InvalidParameter;
 
     auto proxyHandle = new Nvngx_FG_Handle(lastIdCreated++ + NVNGX_PROVIDER_ID_OFFSET);
     auto result =

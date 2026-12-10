@@ -1,19 +1,19 @@
 <#
 .SYNOPSIS
   Stage and zip a complete user package (no NVIDIA / author proprietary files).
-  Default product: OptiScaler-0.6.10-opennr, the version in OptiScaler/resource.h.
-  The danielblnc runtime it drives is 0.8.0 (NeuralHub's neuralhub_host.dll; 0.6.0, 0.5.1, 0.5.0, 0.4.3, 0.4.2, 0.4.1,
+  Default product: OptiScaler-0.7.2-opennr, the version in OptiScaler/resource.h.
+  The danielblnc runtime it drives is 0.9.0 (NeuralHub's neuralhub_host.dll; 0.8.0, 0.6.0, 0.5.1, 0.5.0, 0.4.3, 0.4.2, 0.4.1,
   0.4.0, 0.3.1 and 0.3.0 still accepted), supplied by the user.
   The mochizuki runtime (MochizukiNrRuntime.dll and dlssnr-amd\) is not packaged: the AMD-NR
   installer or a local build supplies it, and its model is never in this package.
 
 .EXAMPLE
   .\PACKAGE_RELEASE.ps1
-  .\PACKAGE_RELEASE.ps1 -Version 0.6.10-opennr -DepsRoot 'C:\path\with\OptiScaler'
+  .\PACKAGE_RELEASE.ps1 -Version 0.7.2-opennr -DepsRoot 'C:\path\with\OptiScaler'
 #>
 [CmdletBinding()]
 param(
-    [string]$Version = '0.6.10-opennr',
+    [string]$Version = '0.7.2-opennr',
     [string]$OutDir = 'dist',
     [string]$Name = '',
     [string]$OptiDll = '',
@@ -182,9 +182,9 @@ $ini = [regex]::Replace($ini, '(?ms)(\[FrameGen\].*?^Enabled=)[^\r\n]*', '$1fals
 $ini = [regex]::Replace($ini, '(?ms)^\[DlssNr\].*?(?=^\[|\z)', @"
 [DlssNr]
 ; Product $Version - NR slots default 3 (2-5 in-game, 1-5 here).
-; Requires DLSS-NR-on-AMD 0.8.0 (NeuralHub; 0.6.0, 0.5.1, 0.5.0, 0.4.3, 0.4.2, 0.4.1, 0.4.0, 0.3.1 and
+; Requires DLSS-NR-on-AMD 0.9.0 (NeuralHub; 0.8.0, 0.6.0, 0.5.1, 0.5.0, 0.4.3, 0.4.2, 0.4.1, 0.4.0, 0.3.1 and
 ; 0.3.0 still work; https://github.com/danielblnc/DLSS-NR-on-AMD)
-; as dlssnr_amd_pass1.dll (0.8.0, one module, hosted from dlssnr_amd_host\) or dlssnr_amd_pass1-3.dll
+; as dlssnr_amd_pass1.dll (0.9.0 and 0.8.0, one module, hosted from dlssnr_amd_host\) or dlssnr_amd_pass1-3.dll
 ; (Setup finds an installed NeuralHub, copies version.dll or neuralhub_host.dll from the package
 ; folder, or takes it out of neuralhub.exe or dlssnr_on_amd_setup.exe).
 ; AmdEveryFrame=false keeps the model's temporal history (Ins menu: "Disable temporal

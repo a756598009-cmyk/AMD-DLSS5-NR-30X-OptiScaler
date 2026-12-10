@@ -9,6 +9,7 @@
 #include <wrapped/wrapped_swapchain.h>
 
 #include <resource_tracking/ResTrack_dx11.h>
+#include <framegen/openfg/OpenFG_Pacer.h>
 
 #include <detours/detours.h>
 
@@ -148,8 +149,10 @@ static HRESULT hkD3D11On12CreateDevice(IUnknown* pDevice, UINT Flags, const D3D_
     // Assuming RTSS is creating a D3D11on12 device, not sure why but sometimes RTSS tries to create
     // it's D3D11on12 device with old CommandQueue which results crash
     // I am changing it's CommandQueue with current swapchain's command queue
-    if (State::Instance().currentCommandQueue != nullptr &&
-        copyCommandQueues[0] != State::Instance().currentCommandQueue &&
+    // Not the OpenFG pacer's queue: the real swapchain presents on it, and RTSS drawing its overlay into that
+    // swapchain's buffer from another queue removed the device (DXGI_ERROR_ACCESS_DENIED).
+    if (State::Instance().currentCommandQueue != nullptr && !copyCommandQueues.empty() &&
+        copyCommandQueues[0] != State::Instance().currentCommandQueue && !OpenFG::PacerPresentsOn(copyCommandQueues[0]) &&
         GetModuleHandle(L"RTSSHooks64.dll") != nullptr && pDevice == State::Instance().currentD3D12Device)
     {
         LOG_INFO("Replaced RTSS CommandQueue with correct one {0:X} -> {1:X}", (UINT64) *ppCommandQueues,
@@ -158,6 +161,10 @@ static HRESULT hkD3D11On12CreateDevice(IUnknown* pDevice, UINT Flags, const D3D_
         copyCommandQueues[0] = State::Instance().currentCommandQueue;
 
         rtss = true;
+    }
+    else if (!copyCommandQueues.empty() && OpenFG::PacerPresentsOn(copyCommandQueues[0]))
+    {
+        LOG_INFO("D3D11On12 device on the OpenFG pacer's present queue {:X} (RTSS), kept", (UINT64) copyCommandQueues[0]);
     }
 
     HRESULT result = E_FAIL;
@@ -195,7 +202,7 @@ static HRESULT hkD3D11CreateDevice(IDXGIAdapter* pAdapter, D3D_DRIVER_TYPE Drive
                                    ppDevice, pFeatureLevel, ppImmediateContext);
     }
 
-    LOG_DEBUG("Caller: {}", Util::WhoIsTheCaller(_ReturnAddress()));
+    LOG_INFO("Caller: {}", Util::WhoIsTheCaller(_ReturnAddress()));
 
 #ifdef ENABLE_DEBUG_LAYER_DX11
     Flags |= D3D11_CREATE_DEVICE_DEBUG;
@@ -301,7 +308,7 @@ static HRESULT hkD3D11CreateDeviceAndSwapChain(IDXGIAdapter* pAdapter, D3D_DRIVE
                                                ppImmediateContext);
     }
 
-    LOG_DEBUG("Caller: {}", Util::WhoIsTheCaller(_ReturnAddress()));
+    LOG_INFO("Caller: {}", Util::WhoIsTheCaller(_ReturnAddress()));
 
 #ifdef ENABLE_DEBUG_LAYER_DX11
     Flags |= D3D11_CREATE_DEVICE_DEBUG;

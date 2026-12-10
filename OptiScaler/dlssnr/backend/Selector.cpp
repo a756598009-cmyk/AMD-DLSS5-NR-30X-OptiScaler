@@ -3,6 +3,7 @@
 #include <Config.h>
 #include <State.h>
 #include <Util.h>
+#include <atomic>
 #include <filesystem>
 
 namespace DlssNr::Backend
@@ -32,7 +33,7 @@ const wchar_t* LmxxfRuntimeFile()
     return rdna2 ? L"Rdna2NrRuntime.dll" : L"LmxxfNrRuntime.dll";
 }
 
-Kind ActiveKindFromConfig()
+static Kind KindFromConfig()
 {
     const auto requested = RequestedKind();
     const auto& raw = LaunchValue();
@@ -47,6 +48,31 @@ Kind ActiveKindFromConfig()
             return Kind::Lmxxf;
     }
     return ActiveKind(requested);
+}
+
+// danielblnc and lmxxf (and rdna2, on lmxxf's interface) run on HIP, which Wine and Proton don't have
+static bool NeedsHip(Kind kind) { return kind == Kind::Daniel || kind == Kind::Lmxxf; }
+
+Kind ActiveKindFromConfig()
+{
+    const auto kind = KindFromConfig();
+    if (!Util::IsWine() || !NeedsHip(kind))
+        return kind;
+    static std::atomic<bool> logged { false };
+    if (!logged.exchange(true))
+        LOG_WARN("NR runtime {}: not available on Linux (Wine/Proton has no HIP), NR stays off. mochizuki is the "
+                 "runtime that can run here",
+                 kind == Kind::Daniel ? "danielblnc" : "lmxxf");
+    return Kind::Off;
+}
+
+const char* LinuxUnavailableNote()
+{
+    if (!Util::IsWine() || !NeedsHip(KindFromConfig()))
+        return nullptr;
+    return KindFromConfig() == Kind::Daniel
+               ? "danielblnc is not available on Linux (it needs HIP, which Proton doesn't have). Pick mochizuki."
+               : "lmxxf is not available on Linux (it needs HIP, which Proton doesn't have). Pick mochizuki.";
 }
 
 // The runtimes that run between the two halves of the game's command list need the split: lmxxf, mochizuki and

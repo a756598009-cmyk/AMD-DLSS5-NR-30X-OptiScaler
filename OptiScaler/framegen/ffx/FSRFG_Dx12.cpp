@@ -5,6 +5,8 @@
 #include <State.h>
 #include <Util.h>
 
+#include <framegen/openfg/OpenFG_Bridge.h>
+#include <framegen/openfg/OpenFG_Pacer.h>
 #include <hudfix/Hudfix_Dx11.h>
 #include <hudfix/Hudfix_Dx12.h>
 
@@ -314,7 +316,8 @@ feature_version FSRFG_Dx12::Version()
 
 HWND FSRFG_Dx12::Hwnd() { return _hwnd; }
 
-const char* FSRFG_Dx12::Name() { return "FSR-FG"; }
+// OpenFG generates on this swapchain instead of the FFX interpolation: the FPS counter and the menu say so
+const char* FSRFG_Dx12::Name() { return OpenFG::Active() ? "OpenFG" : "FSR-FG"; }
 
 static void fgLogCallback(uint32_t type, const wchar_t* message)
 {
@@ -625,6 +628,53 @@ bool FSRFG_Dx12::Dispatch()
         LOG_DEBUG("D3D12_Dispatch result: {0}, frame: {1}, fIndex: {2}, commandList: {3:X}", retCode, willDispatchFrame,
                   fIndex, (size_t) dfgPrepare.commandList);
 
+        // OpenFG: this frame's depth, motion vectors, HUD-less and UI copied on the same list, while they are valid
+        if (retCode == FFX_API_RETURN_OK && OpenFG::Active())
+        {
+            DXGI_SWAP_CHAIN_DESC scDesc {};
+
+            if (_swapChain->GetDesc(&scDesc) == S_OK)
+            {
+                auto velocity = GetResource(FG_ResourceType::Velocity, fIndex);
+                auto depth = GetResource(FG_ResourceType::Depth, fIndex);
+
+                OpenFG::FrameInputs in {};
+                in.depth = depth->GetResource();
+                in.depthState = depth->state;
+                in.motionVectors = velocity->GetResource();
+                in.motionVectorsState = velocity->state;
+
+                if (auto hudless = GetResource(FG_ResourceType::HudlessColor, fIndex);
+                    hudless && IsResourceReady(FG_ResourceType::HudlessColor, fIndex))
+                {
+                    in.hudless = hudless->GetResource();
+                    in.hudlessState = hudless->state;
+                }
+
+                if (auto ui = GetResource(FG_ResourceType::UIColor, fIndex);
+                    ui && IsResourceReady(FG_ResourceType::UIColor, fIndex))
+                {
+                    in.ui = ui->GetResource();
+                    in.uiState = ui->state;
+                }
+
+                in.renderWidth = dfgPrepare.renderSize.width;
+                in.renderHeight = dfgPrepare.renderSize.height;
+                // as the DLSSG output: the MV texel times the scale is in pixels of the MV texture
+                const float mvWidth = velocity->width > 0 ? (float) velocity->width : 1.0f;
+                const float mvHeight = velocity->height > 0 ? (float) velocity->height : 1.0f;
+                in.mvScale[0] = _mvScaleX[fIndex] / mvWidth;
+                in.mvScale[1] = _mvScaleY[fIndex] / mvHeight;
+                in.clipToPrevClip = _clipToPrevClip[fIndex];
+                in.prevClipToClip = _prevClipToClip[fIndex];
+                in.invertedDepth = IsInvertedDepth();
+                in.reset = !config->FGSkipReset.value_or_default() && _reset[fIndex] != 0;
+
+                OpenFG::RecordInputs(_device, _fgCommandList[fIndex], (uint32_t) (willDispatchFrame % BUFFER_COUNT),
+                                     scDesc.BufferDesc.Width, scDesc.BufferDesc.Height, scDesc.BufferDesc.Format, in);
+            }
+        }
+
         if (retCode == FFX_API_RETURN_OK)
         {
             _fgCommandList[fIndex]->Close();
@@ -893,8 +943,13 @@ ffxReturnCode_t FSRFG_Dx12::DispatchCallback(ffxDispatchDescFrameGeneration* par
         params->numGeneratedFrames = 0;
     }
 
+    // OpenFG on final-image NR's optical-flow guides: no upscaler feature by design
+    const bool finalImageGuides = OpenFG::Active() && Config::Instance()->OpenFGFinalImage.value_or_default() &&
+                                  Config::Instance()->DlssNrPresent.value_or_default();
+
     // If fg is active but upscaling paused
-    if ((state.currentFeature == nullptr && state.activeFgInput == FGInput::Upscaler) || state.fgChanged ||
+    if ((state.currentFeature == nullptr && state.activeFgInput == FGInput::Upscaler && !finalImageGuides) ||
+        state.fgChanged ||
         fIndex < 0 || !IsActive() || (state.currentFeature && state.currentFeature->FrameCount() == 0))
     {
         LOG_WARN("Upscaling paused! frameID: {}", params->frameID);
@@ -1041,6 +1096,69 @@ ffxReturnCode_t FSRFG_Dx12::DispatchCallback(ffxDispatchDescFrameGeneration* par
 
     callbackLock.unlock();
 
+    // OpenFG with its pacer under this swapchain (OpenFGMultiplier 3X+ or the final image at its creation, then 2X..6X live): all the
+    // generated frames and the real one go to the pacer here, it presents them; the FFX swapchain is told 0 generated
+    // frames and presents only the real one, which the pacer drops. A frame not handed over (pacer busy, OpenFG not
+    // ready, FG paused) goes as the FFX swapchain's own present, in order
+    if (OpenFG::Active() && OpenFG::PacerFed())
+    {
+        OpenFG::PacerForwardFrames((uint32_t) std::clamp(Config::Instance()->OpenFGMultiplier.value_or_default(), 2, 6) - 1);
+        const uint32_t own = OpenFG::PacerOwnFrames();
+        auto* backbuffer = (ID3D12Resource*) params->presentColor.resource;
+        const auto backbufferState = GetD3D12State((FfxApiResourceState) params->presentColor.state);
+
+        if (params->numGeneratedFrames > 0 && own > 0 && backbuffer != nullptr && cmdList != nullptr)
+        {
+            OpenFG::PacerFrame frame;
+
+            if (OpenFG::PacerBeginFrame(_device, backbuffer->GetDesc(), own, frame))
+            {
+                const bool made = OpenFG::GenerateForPacer(cmdList, (uint32_t) (params->frameID % BUFFER_COUNT),
+                                                           backbuffer, backbufferState, frame, own);
+
+                if (made)
+                {
+                    OpenFG::PacerCaptureReal(cmdList, frame, backbuffer, backbufferState);
+                    OpenFG::PacerMarkGenerated(cmdList, frame);
+                }
+
+                OpenFG::PacerEndFrame(frame, made ? own : 0);
+            }
+        }
+
+        params->numGeneratedFrames = 0;
+        _lastFrameId = params->frameID;
+        return FFX_API_RETURN_OK;
+    }
+
+    // OpenFG generates instead of the FFX interpolation; anything short of that: no generated frames this time
+    if (OpenFG::Active())
+    {
+        if (params->numGeneratedFrames > 0)
+        {
+            ID3D12Resource* outputs[4] {};
+            D3D12_RESOURCE_STATES outputStates[4] {};
+            const uint32_t count = std::min<uint32_t>(params->numGeneratedFrames, 4);
+
+            for (uint32_t i = 0; i < count; ++i)
+            {
+                outputs[i] = (ID3D12Resource*) params->outputs[i].resource;
+                outputStates[i] = GetD3D12State((FfxApiResourceState) params->outputs[i].state);
+            }
+
+            if (!OpenFG::Generate(cmdList, (uint32_t) (params->frameID % BUFFER_COUNT),
+                                  (ID3D12Resource*) params->presentColor.resource,
+                                  GetD3D12State((FfxApiResourceState) params->presentColor.state), outputs, outputStates,
+                                  count))
+            {
+                params->numGeneratedFrames = 0;
+            }
+        }
+
+        _lastFrameId = params->frameID;
+        return FFX_API_RETURN_OK;
+    }
+
     auto dispatchResult = FfxApiProxy::D3D12_Dispatch(&_fgContext, &params->header);
     LOG_DEBUG("D3D12_Dispatch result: {}, fIndex: {}", (UINT) dispatchResult, fIndex);
 
@@ -1100,6 +1218,9 @@ bool FSRFG_Dx12::Shutdown()
 
     ReleaseObjects();
 
+    if (OpenFG::Active())
+        OpenFG::Shutdown();
+
     return true;
 }
 
@@ -1128,7 +1249,12 @@ bool FSRFG_Dx12::CreateSwapchainInternal(IDXGIFactory* factory, ID3D12CommandQue
 
     createSwapChainDesc.header.pNext = &versionDesc.header;
 
-    auto result = FfxApiProxy::D3D12_CreateContext(&_swapChainContext, &createSwapChainDesc.header, nullptr);
+    ffxReturnCode_t result;
+    {
+        // OpenFG 3X and up: its pacer goes under this swapchain (the FFX creates the real one on this thread)
+        OpenFG::FfxSwapchainScope ffxScope;
+        result = FfxApiProxy::D3D12_CreateContext(&_swapChainContext, &createSwapChainDesc.header, nullptr);
+    }
 
     if (result == FFX_API_RETURN_OK)
     {
@@ -1172,7 +1298,11 @@ bool FSRFG_Dx12::CreateSwapchain1Internal(IDXGIFactory* factory, ID3D12CommandQu
 
     createSwapChainDesc.header.pNext = &versionDesc.header;
 
-    auto result = FfxApiProxy::D3D12_CreateContext(&_swapChainContext, &createSwapChainDesc.header, nullptr);
+    ffxReturnCode_t result;
+    {
+        OpenFG::FfxSwapchainScope ffxScope;
+        result = FfxApiProxy::D3D12_CreateContext(&_swapChainContext, &createSwapChainDesc.header, nullptr);
+    }
 
     if (result == FFX_API_RETURN_OK)
     {
@@ -1811,8 +1941,6 @@ void FSRFG_Dx12::CreateObjects(ID3D12Device* InDevice)
     do
     {
         HRESULT result;
-        ID3D12CommandAllocator* allocator = nullptr;
-        ID3D12GraphicsCommandList* cmdList = nullptr;
         ID3D12CommandQueue* cmdQueue = nullptr;
 
         // FG
@@ -1834,8 +1962,7 @@ void FSRFG_Dx12::CreateObjects(ID3D12Device* InDevice)
             }
 
             _fgCommandAllocator[i]->SetName(std::format(L"_fgCommandAllocator[{}]", i).c_str());
-            if (CheckForRealObject(__FUNCTION__, _fgCommandAllocator[i], (IUnknown**) &allocator))
-                _fgCommandAllocator[i] = allocator;
+            ReplaceWithRealObject(__FUNCTION__, _fgCommandAllocator[i]);
 
             result = InDevice->CreateCommandList(0, D3D12_COMMAND_LIST_TYPE_DIRECT, _fgCommandAllocator[i], NULL,
                                                  IID_PPV_ARGS(&_fgCommandList[i]));
@@ -1845,8 +1972,7 @@ void FSRFG_Dx12::CreateObjects(ID3D12Device* InDevice)
                 break;
             }
             _fgCommandList[i]->SetName(std::format(L"_fgCommandList[{}]", i).c_str());
-            if (CheckForRealObject(__FUNCTION__, _fgCommandList[i], (IUnknown**) &cmdList))
-                _fgCommandList[i] = cmdList;
+            ReplaceWithRealObject(__FUNCTION__, _fgCommandList[i]);
 
             result = _fgCommandList[i]->Close();
             if (result != S_OK)
@@ -1864,8 +1990,7 @@ void FSRFG_Dx12::CreateObjects(ID3D12Device* InDevice)
             }
 
             _uiCommandAllocator[i]->SetName(std::format(L"_uiCommandAllocator[{}]", i).c_str());
-            if (CheckForRealObject(__FUNCTION__, _uiCommandAllocator[i], (IUnknown**) &allocator))
-                _uiCommandAllocator[i] = allocator;
+            ReplaceWithRealObject(__FUNCTION__, _uiCommandAllocator[i]);
 
             result = InDevice->CreateCommandList(0, D3D12_COMMAND_LIST_TYPE_DIRECT, _uiCommandAllocator[i], NULL,
                                                  IID_PPV_ARGS(&_uiCommandList[i]));
@@ -1875,8 +2000,7 @@ void FSRFG_Dx12::CreateObjects(ID3D12Device* InDevice)
                 break;
             }
             _uiCommandList[i]->SetName(std::format(L"_uiCommandList[{}]", i).c_str());
-            if (CheckForRealObject(__FUNCTION__, _uiCommandList[i], (IUnknown**) &cmdList))
-                _uiCommandList[i] = cmdList;
+            ReplaceWithRealObject(__FUNCTION__, _uiCommandList[i]);
 
             result = _uiCommandList[i]->Close();
             if (result != S_OK)
@@ -1914,8 +2038,7 @@ void FSRFG_Dx12::CreateObjects(ID3D12Device* InDevice)
             }
 
             _scCommandAllocator[i]->SetName(std::format(L"_scCommandAllocator[{}]", i).c_str());
-            if (CheckForRealObject(__FUNCTION__, _scCommandAllocator[i], (IUnknown**) &allocator))
-                _scCommandAllocator[i] = allocator;
+            ReplaceWithRealObject(__FUNCTION__, _scCommandAllocator[i]);
 
             result = InDevice->CreateCommandList(0, D3D12_COMMAND_LIST_TYPE_DIRECT, _scCommandAllocator[i], NULL,
                                                  IID_PPV_ARGS(&_scCommandList[i]));
@@ -1925,8 +2048,7 @@ void FSRFG_Dx12::CreateObjects(ID3D12Device* InDevice)
                 break;
             }
             _scCommandList[i]->SetName(std::format(L"_scCommandList[{}]", i).c_str());
-            if (CheckForRealObject(__FUNCTION__, _scCommandList[i], (IUnknown**) &cmdList))
-                _scCommandList[i] = cmdList;
+            ReplaceWithRealObject(__FUNCTION__, _scCommandList[i]);
 
             result = _scCommandList[i]->Close();
             if (result != S_OK)

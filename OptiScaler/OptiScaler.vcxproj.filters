@@ -191,6 +191,21 @@
     <ClInclude Include="shaders\bias\precompile\Bias_Shader_Dx11.h">
       <Filter>Header Files</Filter>
     </ClInclude>
+    <ClInclude Include="shaders\color_clamp\CC_Common.h">
+      <Filter>Header Files</Filter>
+    </ClInclude>
+    <ClInclude Include="shaders\color_clamp\CC_Dx12.h">
+      <Filter>Header Files</Filter>
+    </ClInclude>
+    <ClInclude Include="shaders\color_clamp\precompile\color_clamp_Shader.h">
+      <Filter>Header Files</Filter>
+    </ClInclude>
+    <ClInclude Include="shaders\color_clamp\CC_Vk.h">
+      <Filter>Header Files</Filter>
+    </ClInclude>
+    <ClInclude Include="shaders\color_clamp\precompile\color_clamp_Shader_Vk.h">
+      <Filter>Header Files</Filter>
+    </ClInclude>
     <ClInclude Include="shaders\format_transfer\FT_Common.h">
       <Filter>Header Files</Filter>
     </ClInclude>
@@ -273,6 +288,9 @@
       <Filter>Header Files</Filter>
     </ClInclude>
     <ClInclude Include="menu\menu_common.h">
+      <Filter>Header Files</Filter>
+    </ClInclude>
+    <ClInclude Include="menu\HwMonitor.h">
       <Filter>Header Files</Filter>
     </ClInclude>
     <ClInclude Include="menu\menu_dx11.h">
@@ -1008,6 +1026,7 @@
       <Filter>Header Files</Filter>
     </ClInclude>
     <ClInclude Include="misc\FirstLightPTUnlock.h">
+    </ClInclude>
     <ClInclude Include="misc\GameConfigs.h">
       <Filter>Header Files</Filter>
     </ClInclude>
@@ -1059,6 +1078,12 @@
     <ClInclude Include="shaders\fsrd_preprocess\precompile\FSRDOutputComp_Shader.h">
       <Filter>Header Files</Filter>
     </ClInclude>
+    <ClInclude Include="upscalers\opensr\opensr_api.h">
+      <Filter>Header Files</Filter>
+    </ClInclude>
+    <ClInclude Include="upscalers\opensr\OpenSrFeature_Dx12.h">
+      <Filter>Header Files</Filter>
+    </ClInclude>
     <ClInclude Include="upscalers\opennr_rr\opennr_rr_api.h">
       <Filter>Header Files</Filter>
     </ClInclude>
@@ -1069,6 +1094,7 @@
       <Filter>Header Files</Filter>
     </ClInclude>
     <ClInclude Include="upscalers\fsr31\FSRDFeature_Dx12.h">
+    </ClInclude>
     <ClInclude Include="framegen\reprojection\Reprojection_Dx12.h">
       <Filter>Header Files</Filter>
     </ClInclude>
@@ -1160,6 +1186,12 @@
       <Filter>Header Files</Filter>
     </ClInclude>
   </ItemGroup>
+    <ClInclude Include="framegen\\nvngx\\Nvngx_Custom.h">
+      <Filter>NVNGX</Filter>
+    </ClInclude>
+    <ClInclude Include="misc\\CustomProviders.h">
+      <Filter>Header Files</Filter>
+    </ClInclude>
   <ItemGroup>
     <ClCompile Include="Config.cpp">
       <Filter>Config</Filter>
@@ -1303,6 +1335,12 @@
     <ClCompile Include="shaders\bias\Bias_Dx12.cpp">
       <Filter>Source Files</Filter>
     </ClCompile>
+    <ClCompile Include="shaders\color_clamp\CC_Dx12.cpp">
+      <Filter>Source Files</Filter>
+    </ClCompile>
+    <ClCompile Include="shaders\color_clamp\CC_Vk.cpp">
+      <Filter>Source Files</Filter>
+    </ClCompile>
     <ClCompile Include="shaders\format_transfer\FT_Dx12.cpp">
       <Filter>Source Files</Filter>
     </ClCompile>
@@ -1334,6 +1372,9 @@
       <Filter>Source Files</Filter>
     </ClCompile>
     <ClCompile Include="menu\menu_common.cpp">
+      <Filter>Source Files</Filter>
+    </ClCompile>
+    <ClCompile Include="menu\HwMonitor.cpp">
       <Filter>Source Files</Filter>
     </ClCompile>
     <ClCompile Include="plugins\PluginApi.cpp">
@@ -1657,6 +1698,9 @@
     <ClCompile Include="OptiTypes.cpp">
       <Filter>Source Files</Filter>
     </ClCompile>
+    <ClCompile Include="framegen\nvngx\Nvngx_Custom.cpp">
+      <Filter>Source Files</Filter>
+    </ClCompile>
     <ClCompile Include="framegen\nvngx\Nvngx_FG.cpp">
       <Filter>Source Files</Filter>
     </ClCompile>
@@ -1802,6 +1846,7 @@
       <Filter>Source Files</Filter>
     </ClCompile>
     <ClCompile Include="misc\FirstLightPTUnlock.cpp">
+    </ClCompile>
     <ClCompile Include="misc\GameConfigs.cpp">
       <Filter>Source Files</Filter>
     </ClCompile>
@@ -1832,6 +1877,9 @@
     <ClCompile Include="shaders\fsrd_preprocess\FSRDPreprocessor_Dx12.cpp">
       <Filter>Header Files</Filter>
     </ClCompile>
+    <ClCompile Include="upscalers\opensr\OpenSrFeature_Dx12.cpp">
+      <Filter>Source Files</Filter>
+    </ClCompile>
     <ClCompile Include="upscalers\opennr_rr\OpenNrRrFeature_Dx12.cpp">
       <Filter>Source Files</Filter>
     </ClCompile>
@@ -1839,7 +1887,8 @@
       <Filter>Source Files</Filter>
     </ClCompile>
     <ClCompile Include="upscalers\fsr31\FSRDFeature_Dx12.cpp">
-      <Filter>Header Files</Filter>
+      <Filter>Source Files</Filter>
+    </ClCompile>
     <ClCompile Include="framegen\reprojection\Reprojection_Dx12.cpp">
       <Filter>Source Files</Filter>
     </ClCompile>

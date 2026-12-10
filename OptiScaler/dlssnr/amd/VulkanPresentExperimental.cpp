@@ -12,6 +12,8 @@
 #include <menu/menu_common.h>
 #include <proxies/XeFG_Proxy.h>
 #include <proxies/XeFGPacing.h>
+#include <framegen/openfg/OpenFG_Bridge.h>
+#include <framegen/openfg/OpenFG_Pacer.h>
 #include <proxies/XeLL_Proxy.h>
 #include <d3d11.h>
 #include <d3d12.h>
@@ -553,6 +555,222 @@ struct FgPresenter
     }
 };
 
+// [FrameGen] OpenFGVulkanFinalImage: OpenFG instead of XeFG in the child window
+bool OpenFgWanted()
+{
+    const auto& state = State::Instance();
+    const auto* config = Config::Instance();
+    return config->OpenFGVulkanFinalImage.value_or_default() && !config->OpenFGVulkanNative.value_or_default() &&
+           state.openFgActive &&
+           state.activeFgOutput == FGOutput::FSRFG && state.activeFgInput == FGInput::Upscaler &&
+           config->OpenFGEnabled.value_or_default();
+}
+
+// OpenFG in the child window: a D3D12 swapchain of ours under the OpenFG pacer, fed as by the FFX frame generation
+// callback on the D3D12 final image (all generated frames and the real one handed over at once; the pacer presents
+// them spaced over the real frame interval). Everything runs on queue12 in the game's present thread.
+struct OpenFgPresenter
+{
+    FgWindow output;
+    HWND window = nullptr;
+    ComPtr<IDXGISwapChain3> swap; // the pacer
+    ComPtr<ID3D12CommandAllocator> allocators[2];
+    uint64_t used[2] {};
+    ComPtr<ID3D12GraphicsCommandList> command;
+    ComPtr<ID3D12Fence> fence;
+    ComPtr<ID3D12CommandQueue> queue;
+    uint64_t serial = 0;
+    uint32_t frameId = 0;
+    bool visible = false, tearing = false, resetOnResume = true;
+
+    bool Reached(uint64_t value)
+    {
+        if (!fence || fence->GetCompletedValue() >= value)
+            return true;
+        HANDLE completed = CreateEventW(nullptr, FALSE, FALSE, nullptr);
+        if (!completed)
+            return false;
+        const bool done = SUCCEEDED(fence->SetEventOnCompletion(value, completed)) &&
+                          WaitForSingleObject(completed, 4000) == WAIT_OBJECT_0;
+        CloseHandle(completed);
+        return done;
+    }
+
+    void Show(bool show)
+    {
+        if (!window)
+            return;
+        ShowWindowAsync(window, show ? SW_SHOWNA : SW_HIDE);
+        visible = fgLive = AmdPresentExperimental::childFgShown = show;
+    }
+
+    void Release()
+    {
+        if (window)
+            Show(false);
+        Reached(serial);
+        // the pacer waits for its queues and its thread
+        swap.Reset();
+        command.Reset();
+        for (auto& allocator : allocators)
+            allocator.Reset();
+        used[0] = used[1] = 0;
+        fence.Reset();
+        queue.Reset();
+        output.Destroy();
+        window = nullptr;
+        serial = frameId = 0;
+        visible = tearing = false;
+        resetOnResume = true;
+    }
+
+    bool Create(HWND parent, ID3D12Device* device, ID3D12CommandQueue* gameQueue, uint32_t width, uint32_t height,
+                DXGI_FORMAT format, bool immediate)
+    {
+        if (!output.Create(parent, width, height))
+            return false;
+        window = output.window;
+        queue = gameQueue;
+        ComPtr<IDXGIFactory2> factory;
+        if (FAILED(CreateDXGIFactory1(IID_PPV_ARGS(&factory))))
+            return false;
+        ComPtr<IDXGIFactory5> factory5;
+        BOOL allowed = FALSE;
+        tearing = immediate && SUCCEEDED(factory.As(&factory5)) &&
+                  SUCCEEDED(factory5->CheckFeatureSupport(DXGI_FEATURE_PRESENT_ALLOW_TEARING, &allowed,
+                                                          sizeof(allowed))) &&
+                  allowed;
+        DXGI_SWAP_CHAIN_DESC1 description {};
+        description.Width = width;
+        description.Height = height;
+        description.Format = format;
+        description.SampleDesc.Count = 1;
+        description.BufferUsage = DXGI_USAGE_RENDER_TARGET_OUTPUT;
+        description.BufferCount = 3;
+        description.SwapEffect = DXGI_SWAP_EFFECT_FLIP_DISCARD;
+        description.Scaling = DXGI_SCALING_STRETCH;
+        description.Flags = tearing ? DXGI_SWAP_CHAIN_FLAG_ALLOW_TEARING : 0;
+        IDXGISwapChain1* paced = nullptr;
+        {
+            OpenFG::FfxSwapchainScope pacerWanted(true);
+            ScopedVulkanCreatingSC creating;
+            ComPtr<IUnknown> presentQueue;
+            presentQueue.Attach(OpenFG::PacerPresentQueue(gameQueue));
+            ComPtr<IDXGISwapChain1> inner;
+            if (!presentQueue)
+            {
+                LOG_ERROR("Vulkan OpenFG: the pacer is not wanted (OpenFGOwnPacing off?) or has no queue");
+                return false;
+            }
+            const auto created = factory->CreateSwapChainForHwnd(presentQueue.Get(), window, &description, nullptr,
+                                                                 nullptr, &inner);
+            if (FAILED(created))
+            {
+                LOG_ERROR("Vulkan OpenFG: swapchain failed ({:X})", (UINT) created);
+                return false;
+            }
+            IDXGISwapChain1* raw = inner.Detach();
+            paced = OpenFG::WrapWithPacer(raw, gameQueue, presentQueue.Get());
+            if (paced == raw)
+            {
+                raw->Release();
+                LOG_ERROR("Vulkan OpenFG: the pacer did not go on the swapchain");
+                return false;
+            }
+        }
+        const bool queried = SUCCEEDED(paced->QueryInterface(IID_PPV_ARGS(&swap)));
+        paced->Release();
+        if (!queried ||
+            FAILED(device->CreateCommandAllocator(D3D12_COMMAND_LIST_TYPE_DIRECT, IID_PPV_ARGS(&allocators[0]))) ||
+            FAILED(device->CreateCommandAllocator(D3D12_COMMAND_LIST_TYPE_DIRECT, IID_PPV_ARGS(&allocators[1]))) ||
+            FAILED(device->CreateCommandList(0, D3D12_COMMAND_LIST_TYPE_DIRECT, allocators[0].Get(), nullptr,
+                                             IID_PPV_ARGS(&command))) ||
+            FAILED(command->Close()) || FAILED(device->CreateFence(0, D3D12_FENCE_FLAG_NONE, IID_PPV_ARGS(&fence))))
+            return false;
+        LOG_INFO("Vulkan OpenFG presenter created at {}x{} format {}, {}", width, height, (UINT) format,
+                 tearing ? "tearing like the game" : "no tearing");
+        return true;
+    }
+
+    // On queue12 after the frame's NR: `overlaid` (with OptiScaler's overlay) is the real frame, `colour` the same
+    // image without it as OpenFG's HUD-less input.
+    bool Present(ID3D12Resource* overlaid, ID3D12Resource* colour, const AmdPresentExperimental::Guides& guides)
+    {
+        if (!swap || !guides.motion || !guides.depth)
+            return false;
+        ComPtr<ID3D12Device> device;
+        auto& allocator = allocators[frameId % 2];
+        ComPtr<ID3D12Resource> back;
+        if (!Reached(used[frameId % 2]) || FAILED(queue->GetDevice(IID_PPV_ARGS(&device))) ||
+            FAILED(swap->GetBuffer(swap->GetCurrentBackBufferIndex(), IID_PPV_ARGS(&back))) ||
+            FAILED(allocator->Reset()) || FAILED(command->Reset(allocator.Get(), nullptr)))
+            return false;
+        // the pacer's buffer: presented as it is when this frame is not handed over (OpenFG building, pacer busy)
+        AmdPresentExperimental::Transition(command.Get(), back.Get(), D3D12_RESOURCE_STATE_PRESENT,
+                                           D3D12_RESOURCE_STATE_COPY_DEST);
+        command->CopyResource(back.Get(), overlaid);
+        AmdPresentExperimental::Transition(command.Get(), back.Get(), D3D12_RESOURCE_STATE_COPY_DEST,
+                                           D3D12_RESOURCE_STATE_PRESENT);
+
+        const auto description = overlaid->GetDesc();
+        // optical flow at output size, in pixels; no camera (identity), constant synthetic depth
+        static const float identity[16] { 1, 0, 0, 0, 0, 1, 0, 0, 0, 0, 1, 0, 0, 0, 0, 1 };
+        OpenFG::FrameInputs in {};
+        in.depth = guides.depth.Get();
+        in.motionVectors = guides.motion.Get();
+        in.hudless = colour;
+        in.renderWidth = guides.width;
+        in.renderHeight = guides.height;
+        in.mvScale[0] = 1.0f / float(std::max(guides.width, 1u));
+        in.mvScale[1] = 1.0f / float(std::max(guides.height, 1u));
+        in.clipToPrevClip = in.prevClipToClip = identity;
+        in.reset = resetOnResume || guides.reset;
+        const uint32_t slot = frameId;
+        const bool inputs = OpenFG::RecordInputs(device.Get(), command.Get(), slot, (uint32_t) description.Width,
+                                                 description.Height, description.Format, in);
+        OpenFG::PacerForwardFrames(
+            (uint32_t) std::clamp(Config::Instance()->OpenFGMultiplier.value_or_default(), 2, 6) - 1);
+        const uint32_t own = OpenFG::PacerOwnFrames();
+        OpenFG::PacerFrame frame;
+        const bool begun = inputs && own > 0 && OpenFG::PacerBeginFrame(device.Get(), description, own, frame);
+        const bool made = begun && OpenFG::GenerateForPacer(command.Get(), slot, overlaid, D3D12_RESOURCE_STATE_COMMON,
+                                                            frame, own);
+        if (made)
+        {
+            OpenFG::PacerCaptureReal(command.Get(), frame, overlaid, D3D12_RESOURCE_STATE_COMMON);
+            OpenFG::PacerMarkGenerated(command.Get(), frame);
+        }
+        if (FAILED(command->Close()))
+        {
+            if (begun)
+                OpenFG::PacerEndFrame(frame, 0);
+            return false;
+        }
+        ID3D12CommandList* lists[] { command.Get() };
+        queue->ExecuteCommandLists(1, lists);
+        if (FAILED(queue->Signal(fence.Get(), ++serial)))
+            return false;
+        used[frameId % 2] = serial;
+        ++frameId;
+        if (begun)
+            OpenFG::PacerEndFrame(frame, made ? own : 0);
+        if (!visible)
+            Show(true);
+        // swallowed by the pacer when the frame was handed over, else presented by it straight through
+        const HRESULT presented = swap->Present(0, tearing ? DXGI_PRESENT_ALLOW_TEARING : 0);
+        if (FAILED(presented))
+        {
+            LOG_ERROR("Vulkan OpenFG: present failed ({:X})", (UINT) presented);
+            return false;
+        }
+        resetOnResume = false;
+        if (frameId == 2 || frameId % 600 == 0)
+            LOG_INFO("Vulkan OpenFG: frame {}, {} generated per real one, last frame {}, {}", frameId, own,
+                     made ? "generated" : "not generated", OpenFG::Status());
+        return true;
+    }
+};
+
 struct Bridge
 {
     VkInstance instance = VK_NULL_HANDLE;
@@ -567,6 +785,7 @@ struct Bridge
     VkPresentModeKHR presentMode = VK_PRESENT_MODE_FIFO_KHR;
     HWND hwnd = nullptr;
     FgPresenter fg;
+    OpenFgPresenter ofg;
     bool fgFailed = false;
     std::atomic<bool> fgPending = false;
     uint32_t fgImage = 0;
@@ -613,6 +832,7 @@ struct Bridge
     void Release()
     {
         fg.Release();
+        ofg.Release();
         // The game may be submitting to its queue from another thread; our own fences need no queue access.
         Settle();
         if (shared12)
@@ -1177,7 +1397,8 @@ struct Bridge
         static bool loggedGuides = false;
         if (fgGuides.motion && fgGuides.depth && !loggedGuides)
         {
-            LOG_INFO("Vulkan XeFG inputs ready: D3D12 colour, motion and depth at {}x{}",
+            // the optical flow is NR's own motion and depth; the D3D12 FG window takes them as its guides
+            LOG_INFO("Vulkan final-image NR: optical flow motion and depth at {}x{} (also the D3D12 FG window's guides)",
                      fgGuides.width, fgGuides.height);
             loggedGuides = true;
         }
@@ -1185,6 +1406,7 @@ struct Bridge
         const HWND foreground = GetForegroundWindow();
         const bool background = root && IsWindowVisible(root) && foreground &&
             GetAncestor(foreground, GA_ROOT) != root;
+        const bool openFg = wantFg && OpenFgWanted();
         if (!wantFg || background)
         {
             if (fg.window && (fg.enabled || fg.visible))
@@ -1193,20 +1415,31 @@ struct Bridge
                 LOG_INFO("Vulkan XeFG paused while {}",
                          !wantFg ? "frame generation is off" : "game window is in background");
             }
+            if (ofg.window)
+            {
+                ofg.Release();
+                LOG_INFO("Vulkan OpenFG stopped while {}",
+                         !wantFg ? "frame generation is off" : "game window is in background");
+            }
             if (!wantFg)
                 fgFailed = false;
         }
         if (wantFg && !background && !fgFailed && fgGuides.motion && fgGuides.depth)
         {
+            const bool immediate = presentMode == VK_PRESENT_MODE_IMMEDIATE_KHR;
+            const auto format12 = shared12->GetDesc().Format;
             if ((!overlay12 && !CreateShared(overlayImage, overlayMemory, overlay12)) ||
-                (!fg.window && !fg.Create(hwnd, d12.Get(), queue12.Get(), extent.width, extent.height,
-                                          shared12->GetDesc().Format, presentMode == VK_PRESENT_MODE_IMMEDIATE_KHR)))
+                (openFg && !ofg.window &&
+                 !ofg.Create(hwnd, d12.Get(), queue12.Get(), extent.width, extent.height, format12, immediate)) ||
+                (!openFg && !fg.window &&
+                 !fg.Create(hwnd, d12.Get(), queue12.Get(), extent.width, extent.height, format12, immediate)))
             {
                 fg.Release();
+                ofg.Release();
                 fgFailed = true;
-                LOG_ERROR("Vulkan XeFG: D3D12 presenter initialization failed");
+                LOG_ERROR("Vulkan {}: D3D12 presenter initialization failed", openFg ? "OpenFG" : "XeFG");
             }
-            fgPending = fg.window != nullptr;
+            fgPending = (openFg ? ofg.window : fg.window) != nullptr;
             fgImage = imageIndex;
         }
         else if (fg.window && !fgGuides.motion)
@@ -1252,8 +1485,10 @@ struct Bridge
         overlayInitialized = true;
         // queue12 copies both images once they are in and tells Vulkan it has read them before XeFG presents;
         // without the link the CPU waits for that copy instead.
-        bool copied =
-            (!link || SUCCEEDED(queue12->Wait(link12.Get(), shown))) && fg.Copy(overlay12.Get(), shared12.Get());
+        const bool openFg = ofg.window != nullptr;
+        bool copied = (!link || SUCCEEDED(queue12->Wait(link12.Get(), shown))) &&
+                      (openFg ? ofg.Present(overlay12.Get(), shared12.Get(), fgGuides)
+                              : fg.Copy(overlay12.Get(), shared12.Get()));
         if (link)
         {
             const uint64_t read = linkValue + 1;
@@ -1262,14 +1497,15 @@ struct Bridge
             linkValue = d3d12Done = read;
         }
         else
-            copied = copied && fg.Reached(fg.serial);
-        if (copied)
+            copied = copied && (openFg ? ofg.Reached(ofg.serial) : fg.Reached(fg.serial));
+        if (copied && !openFg)
             fg.Post(fgGuides);
-        else
+        else if (!copied)
         {
             fg.Release();
+            ofg.Release();
             fgFailed = true;
-            LOG_ERROR("Vulkan XeFG: presentation failed; NR will continue");
+            LOG_ERROR("Vulkan {}: presentation failed; NR will continue", openFg ? "OpenFG" : "XeFG");
         }
         return true;
     }
@@ -1400,8 +1636,9 @@ bool Process(VkQueue queue, VkPresentInfoKHR& present)
     auto config = Config::Instance();
     const bool neural = config->DlssNrEnabled.value_or_default();
     // With NR off XeFG keeps running on the optical-flow guides alone, as on the DXGI routes.
-    const bool wantFg = config->FGEnabled.value_or_default() && State::Instance().activeFgInput == FGInput::Upscaler &&
-                        State::Instance().activeFgOutput == FGOutput::XeFG;
+    const bool wantFg = (config->FGEnabled.value_or_default() && State::Instance().activeFgInput == FGInput::Upscaler &&
+                         State::Instance().activeFgOutput == FGOutput::XeFG) ||
+                        OpenFgWanted();
     static bool neuralBefore = true;
     if (config->DlssNrPresent.value_or_default() && neural != neuralBefore)
     {
@@ -1418,6 +1655,7 @@ bool Process(VkQueue queue, VkPresentInfoKHR& present)
         {
             std::lock_guard lock(mutex);
             bridge.fg.Pause();
+            bridge.ofg.Release();
             LOG_INFO("Vulkan XeFG paused while {}", wantFg ? "final-image NR is off" : "frame generation is off");
         }
         return true;
@@ -1439,6 +1677,7 @@ bool Process(VkQueue queue, VkPresentInfoKHR& present)
     if (upscaler || bridge.swapchain != present.pSwapchains[0] || bridge.stopped)
     {
         bridge.fg.Pause();
+        bridge.ofg.Release();
         return true;
     }
     bridge.queue = queue;

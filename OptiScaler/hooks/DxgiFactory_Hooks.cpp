@@ -15,6 +15,8 @@
 #include <misc/HiddenWindow.h>
 #include <with_dx12/with_dx12.h>
 #include <wrapped/wrapped_swapchain.h>
+#include <misc/DeferredRelease.h>
+#include <framegen/openfg/OpenFG_Pacer.h>
 #include <with_dx12/dx11_with_dx12_sc.h>
 
 #include <d3d11.h>
@@ -558,9 +560,10 @@ HRESULT DxgiFactoryHooks::CreateSwapChain(IDXGIFactory* realFactory, IUnknown* p
         if (!Util::CheckForRealObject(__FUNCTION__, cq, &real))
             real = cq;
 
-        State::Instance().currentCommandQueue = (ID3D12CommandQueue*) real;
+        if (!_insideFGSwapChainCreation)
+            State::Instance().currentCommandQueue = (ID3D12CommandQueue*) real;
 
-        if (State::Instance().currentD3D12Device != nullptr)
+        if (!_insideFGSwapChainCreation && State::Instance().currentD3D12Device != nullptr)
         {
             WithDx12::SetD3D12Objects(State::Instance().currentD3D12Device, State::Instance().currentCommandQueue,
                                       D3D12_COMMAND_LIST_TYPE_DIRECT);
@@ -722,7 +725,7 @@ HRESULT DxgiFactoryHooks::CreateSwapChain(IDXGIFactory* realFactory, IUnknown* p
             State::Instance().skipDxgiLoadChecks = false;
         }
 
-        if (result == S_OK)
+        if (SUCCEEDED(result) && ppSwapChain != nullptr && *ppSwapChain != nullptr)
         {
             if (sizeToWindow)
             {
@@ -959,9 +962,10 @@ HRESULT DxgiFactoryHooks::CreateSwapChainForHwnd(IDXGIFactory2* realFactory, IUn
         if (!Util::CheckForRealObject(__FUNCTION__, cq, &real))
             real = cq;
 
-        State::Instance().currentCommandQueue = (ID3D12CommandQueue*) real;
+        if (!_insideFGSwapChainCreation)
+            State::Instance().currentCommandQueue = (ID3D12CommandQueue*) real;
 
-        if (State::Instance().currentD3D12Device != nullptr)
+        if (!_insideFGSwapChainCreation && State::Instance().currentD3D12Device != nullptr)
         {
             WithDx12::SetD3D12Objects(State::Instance().currentD3D12Device, State::Instance().currentCommandQueue,
                                       D3D12_COMMAND_LIST_TYPE_DIRECT);
@@ -1126,11 +1130,43 @@ HRESULT DxgiFactoryHooks::CreateSwapChainForHwnd(IDXGIFactory2* realFactory, IUn
                 State::Instance().skipHeapCapture = true;
         }
 
+        // OpenFG 4X and up: the real swapchain presents on a queue of the pacer, not on the game's (where Streamline
+        // paces with GPU waits); nullptr when the pacer does not go on this swapchain. Also the FFX swapchain's real one
+        // (OpenFG 3X and up with FG Input Upscaler / FSR FG): the FFX swapchain plays Streamline's part there
+        IUnknown* pacerQueue = nullptr;
+        if (!_skipFGSwapChainCreation || OpenFG::FfxCreating())
+        {
+            IUnknown* realQueue = nullptr;
+            if (!Util::CheckForRealObject(__FUNCTION__, pDevice, &realQueue))
+                realQueue = pDevice;
+            pacerQueue = OpenFG::PacerPresentQueue(realQueue);
+        }
+        IUnknown* createDevice = pacerQueue != nullptr ? pacerQueue : pDevice;
+
         {
             ScopedSkipParentWrapping skipParentWrapping {};
-            result = o_CreateSwapChainForHwnd(realFactory, pDevice, hWnd, &localDesc,
+            result = o_CreateSwapChainForHwnd(realFactory, createDevice, hWnd, &localDesc,
                                               pFullscreenDesc != nullptr ? &localFullscreenDesc : nullptr,
                                               pRestrictToOutput, ppSwapChain);
+
+            // The window still has the old swapchain: a game that recreates it to turn its DLSS-FG on (Resident Evil
+            // Requiem) asked right after Streamline let go of its proxy, while references to the old one were still
+            // on their way out (Streamline's present threads, deferred releases of ours). Failing here left Streamline
+            // without a swapchain and the game crashed. Wait for them, at most ~2.5 s (the deferred releases' age).
+            for (int retry = 0; result == E_ACCESSDENIED && retry < 50; ++retry)
+            {
+                if (retry == 0)
+                    LOG_WARN("CreateSwapChainForHwnd: the window still has a swapchain, waiting for it to go");
+
+                DeferredRelease::Collect();
+                std::this_thread::sleep_for(std::chrono::milliseconds(50));
+                result = o_CreateSwapChainForHwnd(realFactory, createDevice, hWnd, &localDesc,
+                                                  pFullscreenDesc != nullptr ? &localFullscreenDesc : nullptr,
+                                                  pRestrictToOutput, ppSwapChain);
+
+                if (result == S_OK)
+                    LOG_INFO("CreateSwapChainForHwnd: created after {} ms", (retry + 1) * 50);
+            }
         }
 
         if (!_skipFGSwapChainCreation)
@@ -1141,7 +1177,7 @@ HRESULT DxgiFactoryHooks::CreateSwapChainForHwnd(IDXGIFactory2* realFactory, IUn
             State::Instance().skipDxgiLoadChecks = false;
         }
 
-        if (result == S_OK)
+        if (SUCCEEDED(result) && ppSwapChain != nullptr && *ppSwapChain != nullptr)
         {
             State::Instance().swapchainInteropApi = SwapchainInteropApi::None;
 
@@ -1169,7 +1205,8 @@ HRESULT DxgiFactoryHooks::CreateSwapChainForHwnd(IDXGIFactory2* realFactory, IUn
             WrappedIDXGISwapChain4* wrapped;
             if ((*ppSwapChain)->QueryInterface(IID_PPV_ARGS(&wrapped)) != S_OK)
             {
-                *ppSwapChain = new WrappedIDXGISwapChain4(realSC, readDevice, hWnd, localDesc.Flags, false);
+                *ppSwapChain = new WrappedIDXGISwapChain4(realSC, pacerQueue != nullptr ? pacerQueue : readDevice, hWnd,
+                                                          localDesc.Flags, false);
 
                 LOG_DEBUG("Created new WrappedIDXGISwapChain4: {0:X}, pDevice: {1:X}", (uintptr_t) *ppSwapChain,
                           (uintptr_t) pDevice);
@@ -1178,6 +1215,11 @@ HRESULT DxgiFactoryHooks::CreateSwapChainForHwnd(IDXGIFactory2* realFactory, IUn
                     State::Instance().currentSwapchain = *ppSwapChain;
 
                 State::Instance().currentWrappedSwapchain = *ppSwapChain;
+
+                // OpenFG 4X and up: its pacer goes between Streamline and the wrapper (the State pointers stay on the
+                // wrapper, which the pacer keeps alive)
+                if (pacerQueue != nullptr)
+                    *ppSwapChain = OpenFG::WrapWithPacer(*ppSwapChain, readDevice, pacerQueue);
             }
             else
             {
@@ -1188,6 +1230,10 @@ HRESULT DxgiFactoryHooks::CreateSwapChainForHwnd(IDXGIFactory2* realFactory, IUn
         {
             LOG_ERROR("CreateSwapChainForHwnd failed: {:X}", (UINT) result);
         }
+
+        // the swapchain (and the pacer) hold their own references to it
+        if (pacerQueue != nullptr)
+            pacerQueue->Release();
     }
 
     if (firstCall)
@@ -1258,9 +1304,10 @@ HRESULT DxgiFactoryHooks::CreateSwapChainForCoreWindow(IDXGIFactory2* realFactor
         if (!Util::CheckForRealObject(__FUNCTION__, cq, &real))
             real = cq;
 
-        State::Instance().currentCommandQueue = (ID3D12CommandQueue*) real;
+        if (!_insideFGSwapChainCreation)
+            State::Instance().currentCommandQueue = (ID3D12CommandQueue*) real;
 
-        if (State::Instance().currentD3D12Device != nullptr)
+        if (!_insideFGSwapChainCreation && State::Instance().currentD3D12Device != nullptr)
             WithDx12::SetD3D12Objects(State::Instance().currentD3D12Device, State::Instance().currentCommandQueue,
                                       D3D12_COMMAND_LIST_TYPE_DIRECT);
     }
@@ -1272,7 +1319,7 @@ HRESULT DxgiFactoryHooks::CreateSwapChainForCoreWindow(IDXGIFactory2* realFactor
             o_CreateSwapChainForCoreWindow(realFactory, pDevice, pWindow, &localDesc, pRestrictToOutput, ppSwapChain);
     }
 
-    if (result == S_OK)
+    if (SUCCEEDED(result) && ppSwapChain != nullptr && *ppSwapChain != nullptr)
     {
         // check for SL proxy
         IDXGISwapChain* realSC = nullptr;
@@ -1516,9 +1563,10 @@ HRESULT DxgiFactoryHooks::DLSSGCreateSwapChain(IDXGIFactory* realFactory, IUnkno
         if (!Util::CheckForRealObject(__FUNCTION__, cq, &real))
             real = cq;
 
-        State::Instance().currentCommandQueue = (ID3D12CommandQueue*) real;
+        if (!_insideFGSwapChainCreation)
+            State::Instance().currentCommandQueue = (ID3D12CommandQueue*) real;
 
-        if (State::Instance().currentD3D12Device != nullptr)
+        if (!_insideFGSwapChainCreation && State::Instance().currentD3D12Device != nullptr)
             WithDx12::SetD3D12Objects(State::Instance().currentD3D12Device, State::Instance().currentCommandQueue,
                                       D3D12_COMMAND_LIST_TYPE_DIRECT);
 
@@ -1596,7 +1644,7 @@ HRESULT DxgiFactoryHooks::DLSSGCreateSwapChain(IDXGIFactory* realFactory, IUnkno
             State::Instance().skipDxgiLoadChecks = false;
         }
 
-        if (result == S_OK)
+        if (SUCCEEDED(result) && ppSwapChain != nullptr && *ppSwapChain != nullptr)
         {
             State::Instance().currentSwapchainDesc = localDesc;
 
@@ -1829,9 +1877,10 @@ HRESULT DxgiFactoryHooks::DLSSGCreateSwapChainForHwnd(IDXGIFactory2* realFactory
         if (!Util::CheckForRealObject(__FUNCTION__, cq, &real))
             real = cq;
 
-        State::Instance().currentCommandQueue = (ID3D12CommandQueue*) real;
+        if (!_insideFGSwapChainCreation)
+            State::Instance().currentCommandQueue = (ID3D12CommandQueue*) real;
 
-        if (State::Instance().currentD3D12Device != nullptr)
+        if (!_insideFGSwapChainCreation && State::Instance().currentD3D12Device != nullptr)
             WithDx12::SetD3D12Objects(State::Instance().currentD3D12Device, State::Instance().currentCommandQueue,
                                       D3D12_COMMAND_LIST_TYPE_DIRECT);
 
@@ -1915,7 +1964,7 @@ HRESULT DxgiFactoryHooks::DLSSGCreateSwapChainForHwnd(IDXGIFactory2* realFactory
             State::Instance().skipDxgiLoadChecks = false;
         }
 
-        if (result == S_OK)
+        if (SUCCEEDED(result) && ppSwapChain != nullptr && *ppSwapChain != nullptr)
         {
             // check for SL proxy
             IDXGISwapChain1* realSC = nullptr;
@@ -2030,9 +2079,10 @@ HRESULT DxgiFactoryHooks::DLSSGCreateSwapChainForCoreWindow(IDXGIFactory2* realF
         if (!Util::CheckForRealObject(__FUNCTION__, cq, &real))
             real = cq;
 
-        State::Instance().currentCommandQueue = (ID3D12CommandQueue*) real;
+        if (!_insideFGSwapChainCreation)
+            State::Instance().currentCommandQueue = (ID3D12CommandQueue*) real;
 
-        if (State::Instance().currentD3D12Device != nullptr)
+        if (!_insideFGSwapChainCreation && State::Instance().currentD3D12Device != nullptr)
             WithDx12::SetD3D12Objects(State::Instance().currentD3D12Device, State::Instance().currentCommandQueue,
                                       D3D12_COMMAND_LIST_TYPE_DIRECT);
     }
@@ -2044,7 +2094,7 @@ HRESULT DxgiFactoryHooks::DLSSGCreateSwapChainForCoreWindow(IDXGIFactory2* realF
                                                           ppSwapChain);
     }
 
-    if (result == S_OK)
+    if (SUCCEEDED(result) && ppSwapChain != nullptr && *ppSwapChain != nullptr)
     {
         // check for SL proxy
         IDXGISwapChain* realSC = nullptr;

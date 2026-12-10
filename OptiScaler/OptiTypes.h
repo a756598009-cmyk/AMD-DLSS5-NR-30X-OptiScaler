@@ -73,6 +73,8 @@ enum class Upscaler
     FSR_RR, // "fsr-rr", used for the FSR Ray Regeneration denoiser backend
 
     OpenNrRr, // "opennr-rr", OpenRR, the DLSS-RR network on AMD (OpenNrRrRuntime.dll), D3D12 only
+
+    OpenSr, // "opensr", OpenSR, the DLSS-SR network on AMD (OpenSrRuntime.dll), D3D12 only
     Reset
 };
 

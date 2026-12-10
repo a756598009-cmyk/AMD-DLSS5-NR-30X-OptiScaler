@@ -1,4 +1,4 @@
-<?xml version="1.0" encoding="utf-8"?>
+﻿<?xml version="1.0" encoding="utf-8"?>
 <Project DefaultTargets="Build" xmlns="http://schemas.microsoft.com/developer/msbuild/2003">
   <ItemGroup Label="ProjectConfigurations">
     <ProjectConfiguration Include="ReleaseDebug|x64">
@@ -88,7 +88,8 @@
       <PrecompiledHeader>Use</PrecompiledHeader>
       <PrecompiledHeaderOutputFile>$(IntDir)$(TargetName).pch</PrecompiledHeaderOutputFile>
       <AdditionalOptions>/w34996 %(AdditionalOptions)</AdditionalOptions>
-    </ClCompile>
+    
+      <AdditionalOptions>/utf-8 %(AdditionalOptions)</AdditionalOptions></ClCompile>
     <Link>
       <SubSystem>Windows</SubSystem>
       <GenerateDebugInformation>true</GenerateDebugInformation>
@@ -123,10 +124,11 @@
       <PrecompiledHeader>Use</PrecompiledHeader>
       <FavorSizeOrSpeed>Speed</FavorSizeOrSpeed>
       <AdditionalOptions>/w34996 %(AdditionalOptions)</AdditionalOptions>
-    </ClCompile>
+    
+      <AdditionalOptions>/utf-8 %(AdditionalOptions)</AdditionalOptions></ClCompile>
     <Link>
       <SubSystem>Windows</SubSystem>
-      <EnableCOMDATFolding>true</EnableCOMDATFolding>
+      <EnableCOMDATFolding>false</EnableCOMDATFolding>
       <OptimizeReferences>true</OptimizeReferences>
       <GenerateDebugInformation>false</GenerateDebugInformation>
       <EnableUAC>false</EnableUAC>
@@ -162,7 +164,7 @@ copy "$(SolutionDir)external\directx_agility_sdk\LICENSE.txt" $(SolutionDir)x64\
 copy NUL "$(SolutionDir)x64\Release\a\!! EXTRACT ALL FILES TO GAME FOLDER !!" /Y</Command>
     </PostBuildEvent>
     <PreBuildEvent>
-      <Command>powershell -NoProfile -ExecutionPolicy Bypass -Command "$ErrorActionPreference='Stop'; $date = Get-Date -Format 'yyyyMMdd_HHmmss'; $commit = (git -C '$(SolutionDir)' rev-parse --short HEAD 2&gt;$null); if (-not $commit) { $commit = 'unknown' }; function Write-Retry([string]$path, [string]$value) { for ($i = 0; $i -lt 30; $i++) { try { [System.IO.File]::WriteAllText($path, $value + [Environment]::NewLine, [System.Text.Encoding]::ASCII); return } catch [System.IO.IOException] { if ($i -eq 29) { throw }; Start-Sleep -Milliseconds 100 } } }; Write-Retry '$(ProjectDir)resource_build_date.h' ('#define VER_BUILD_DATE \"' + $date + '\"'); Write-Retry '$(ProjectDir)resource_build_commit.h' ('#define VER_BUILD_COMMIT \"' + $commit + '\"');"</Command>
+      <Command>powershell -NoProfile -ExecutionPolicy Bypass -Command "$ErrorActionPreference='Stop'; $date = Get-Date -Format 'yyyyMMdd_HHmmss'; $commit = 'unknown'; function Write-Retry([string]$path, [string]$value) { for ($i = 0; $i -lt 30; $i++) { try { [System.IO.File]::WriteAllText($path, $value + [Environment]::NewLine, [System.Text.Encoding]::ASCII); return } catch [System.IO.IOException] { if ($i -eq 29) { throw }; Start-Sleep -Milliseconds 100 } } }; Write-Retry '$(ProjectDir)resource_build_date.h' ('#define VER_BUILD_DATE \"' + $date + '\"'); Write-Retry '$(ProjectDir)resource_build_commit.h' ('#define VER_BUILD_COMMIT \"' + $commit + '\"');"</Command>
     </PreBuildEvent>
   </ItemDefinitionGroup>
   <ItemDefinitionGroup Condition="'$(Configuration)|$(Platform)'=='ReleaseDebug|x64'">
@@ -178,10 +180,11 @@ copy NUL "$(SolutionDir)x64\Release\a\!! EXTRACT ALL FILES TO GAME FOLDER !!" /Y
       <FavorSizeOrSpeed>Speed</FavorSizeOrSpeed>
       <MultiProcessorCompilation>true</MultiProcessorCompilation>
       <AdditionalOptions>/w34996 %(AdditionalOptions)</AdditionalOptions>
-    </ClCompile>
+    
+      <AdditionalOptions>/utf-8 %(AdditionalOptions)</AdditionalOptions></ClCompile>
     <Link>
       <SubSystem>Windows</SubSystem>
-      <EnableCOMDATFolding>true</EnableCOMDATFolding>
+      <EnableCOMDATFolding>false</EnableCOMDATFolding>
       <OptimizeReferences>true</OptimizeReferences>
       <GenerateDebugInformation>true</GenerateDebugInformation>
       <EnableUAC>false</EnableUAC>
@@ -194,7 +197,7 @@ copy NUL "$(SolutionDir)x64\Release\a\!! EXTRACT ALL FILES TO GAME FOLDER !!" /Y
       <Command>powershell -Command "$timestamp = Get-Date -Format 'yyyyMMdd_HHmmss'; $fileName = '$(OutDir)OptiScaler_' + $timestamp + '.7z'; $backupFileName = '$(OutDir)OptiScaler_' + $timestamp + '_Backup.7z'; &amp; '7z.exe' a -t7z $fileName '$(TargetPath)'; &amp; '7z.exe' a -t7z $backupFileName '$(OutDir)$(TargetName).*'"</Command>
     </PostBuildEvent>
     <PreBuildEvent>
-      <Command>powershell -NoProfile -ExecutionPolicy Bypass -Command "$ErrorActionPreference='Stop'; $date = Get-Date -Format 'yyyyMMdd_HHmmss'; $commit = (git -C '$(SolutionDir)' rev-parse --short HEAD 2&gt;$null); if (-not $commit) { $commit = 'unknown' }; function Write-Retry([string]$path, [string]$value) { for ($i = 0; $i -lt 30; $i++) { try { [System.IO.File]::WriteAllText($path, $value + [Environment]::NewLine, [System.Text.Encoding]::ASCII); return } catch [System.IO.IOException] { if ($i -eq 29) { throw }; Start-Sleep -Milliseconds 100 } } }; Write-Retry '$(ProjectDir)resource_build_date.h' ('#define VER_BUILD_DATE \"' + $date + '\"'); Write-Retry '$(ProjectDir)resource_build_commit.h' ('#define VER_BUILD_COMMIT \"' + $commit + '\"');"</Command>
+      <Command>powershell -NoProfile -ExecutionPolicy Bypass -Command "$ErrorActionPreference='Stop'; $date = Get-Date -Format 'yyyyMMdd_HHmmss'; $commit = 'unknown'; function Write-Retry([string]$path, [string]$value) { for ($i = 0; $i -lt 30; $i++) { try { [System.IO.File]::WriteAllText($path, $value + [Environment]::NewLine, [System.Text.Encoding]::ASCII); return } catch [System.IO.IOException] { if ($i -eq 29) { throw }; Start-Sleep -Milliseconds 100 } } }; Write-Retry '$(ProjectDir)resource_build_date.h' ('#define VER_BUILD_DATE \"' + $date + '\"'); Write-Retry '$(ProjectDir)resource_build_commit.h' ('#define VER_BUILD_COMMIT \"' + $commit + '\"');"</Command>
     </PreBuildEvent>
   </ItemDefinitionGroup>
   <ItemGroup>
@@ -323,7 +326,17 @@ copy NUL "$(SolutionDir)x64\Release\a\!! EXTRACT ALL FILES TO GAME FOLDER !!" /Y
     <ClInclude Include="shaders\fsrd_preprocess\precompile\FSRDOutputComp_Shader.h" />
     <ClInclude Include="upscalers\fsr31\FSRDFeature_Dx12.h" />
     <ClInclude Include="upscalers\opennr_rr\opennr_rr_api.h" />
+    <ClInclude Include="upscalers\opensr\opensr_api.h" />
+    <ClInclude Include="upscalers\opensr\OpenSrFeature_Dx12.h" />
     <ClInclude Include="upscalers\opennr_rr\OpenNrRrFeature_Dx12.h" />
+    <ClInclude Include="framegen\openfg\OpenFG_Bridge.h" />
+    <ClInclude Include="framegen\openfg\OpenFG_Pacer.h" />
+    <ClInclude Include="framegen\openfg\OpenFG_StallWatch.h" />
+    <ClInclude Include="framegen\openfg\OpenFG_VkMulti.h" />
+    <ClInclude Include="framegen\openfg\OpenFG_VkGuides.h" />
+    <ClInclude Include="framegen\openfg\OpenFG_VkNative.h" />
+    <ClInclude Include="framegen\nvngx\Nvngx_OpenFG.h" />
+    <ClInclude Include="framegen\openfg\openfg_api.h" />
     <ClInclude Include="upscalers\opennr_rr\OpenNrRrOutputNr.h" />
     <ClInclude Include="upscalers\opennr_rr\OpenNrRrFeature_Vk.h" />
     <ClInclude Include="framegen\reprojection\Reprojection_Dx12.h" />
@@ -334,6 +347,8 @@ copy NUL "$(SolutionDir)x64\Release\a\!! EXTRACT ALL FILES TO GAME FOLDER !!" /Y
     <ClInclude Include="framegen\nvngx\Nvngx_FFX.h" />
     <ClInclude Include="framegen\nvngx\Nvngx_Nukems.h" />
     <ClInclude Include="framegen\nvngx\Nvngx_DllProxy.h" />
+    <ClInclude Include="framegen\nvngx\Nvngx_Custom.h" />
+    <ClInclude Include="misc\CustomProviders.h" />
     <ClInclude Include="framegen\nvngx\Nvngx_Arturs.h" />
     <ClInclude Include="shaders\hudless_compare_compute\HCC_Common.h" />
     <ClInclude Include="shaders\hudless_compare_compute\HCC_Dx12.h" />
@@ -584,6 +599,7 @@ copy NUL "$(SolutionDir)x64\Release\a\!! EXTRACT ALL FILES TO GAME FOLDER !!" /Y
     <ClInclude Include="dllmain.h" />
     <ClInclude Include="menu\menu_dx_base.h" />
     <ClInclude Include="menu\menu_common.h" />
+    <ClInclude Include="menu\HwMonitor.h" />
     <ClInclude Include="plugins\PluginApi.h" />
     <ClInclude Include="..\plugin_sdk\optiscaler_plugin.h" />
     <ClInclude Include="menu\i18n\MenuLocale.h" />
@@ -612,6 +628,11 @@ copy NUL "$(SolutionDir)x64\Release\a\!! EXTRACT ALL FILES TO GAME FOLDER !!" /Y
     <ClInclude Include="shaders\bias\Bias_Dx12.h" />
     <ClInclude Include="shaders\bias\precompile\Bias_Shader.h" />
     <ClInclude Include="shaders\bias\precompile\Bias_Shader_Dx11.h" />
+    <ClInclude Include="shaders\color_clamp\CC_Common.h" />
+    <ClInclude Include="shaders\color_clamp\CC_Dx12.h" />
+    <ClInclude Include="shaders\color_clamp\precompile\color_clamp_Shader.h" />
+    <ClInclude Include="shaders\color_clamp\CC_Vk.h" />
+    <ClInclude Include="shaders\color_clamp\precompile\color_clamp_Shader_Vk.h" />
     <ClInclude Include="shaders\format_transfer\FT_Common.h" />
     <ClInclude Include="shaders\format_transfer\FT_Dx12.h" />
     <ClInclude Include="shaders\output_scaling\fsr1\FSR_EASU_Shader.h" />
@@ -641,7 +662,6 @@ copy NUL "$(SolutionDir)x64\Release\a\!! EXTRACT ALL FILES TO GAME FOLDER !!" /Y
   </ItemGroup>
   <ItemGroup>
     <ClCompile Include="framegen\nvngx\Nvngx_Combo.cpp" />
-    <ClCompile Include="framegen\nvngx\Nvngx_Custom.cpp" />
     <ClCompile Include="framegen\reprojection\swapchain\reprojectionSwapchain.cpp" />
     <ClCompile Include="fsr4\FSR4DriverProvider.cpp" />
     <ClCompile Include="fsr4\FSR4DriverProviderVk.cpp" />
@@ -659,6 +679,7 @@ copy NUL "$(SolutionDir)x64\Release\a\!! EXTRACT ALL FILES TO GAME FOLDER !!" /Y
     <ClCompile Include="framegen\IFGFeature_Dx12.cpp" />
     <ClCompile Include="framegen\IFGFeature_Vk.cpp" />
     <ClCompile Include="framegen\nvngx\Nvngx_FG.cpp" />
+    <ClCompile Include="framegen\nvngx\Nvngx_Custom.cpp" />
     <ClCompile Include="fsr4\FSR4DriverProviderDx12.cpp" />
     <ClCompile Include="fsr4\FSR4Models.cpp" />
     <ClCompile Include="fsr4\FSR4Presets.cpp" />
@@ -675,6 +696,13 @@ copy NUL "$(SolutionDir)x64\Release\a\!! EXTRACT ALL FILES TO GAME FOLDER !!" /Y
     <ClCompile Include="shaders\fsrd_preprocess\FSRDPreprocessor_Dx12.cpp" />
     <ClCompile Include="upscalers\fsr31\FSRDFeature_Dx12.cpp" />
     <ClCompile Include="upscalers\opennr_rr\OpenNrRrFeature_Dx12.cpp" />
+    <ClCompile Include="framegen\openfg\OpenFG_Bridge.cpp" />
+    <ClCompile Include="framegen\openfg\OpenFG_Pacer.cpp" />
+    <ClCompile Include="framegen\openfg\OpenFG_StallWatch.cpp" />
+    <ClCompile Include="framegen\openfg\OpenFG_VkMulti.cpp" />
+    <ClCompile Include="framegen\openfg\OpenFG_VkNative.cpp" />
+    <ClCompile Include="framegen\nvngx\Nvngx_OpenFG.cpp" />
+    <ClCompile Include="upscalers\opensr\OpenSrFeature_Dx12.cpp" />
     <ClCompile Include="upscalers\opennr_rr\OpenNrRrFeature_Vk.cpp" />
     <ClCompile Include="upscalers\fsr31\FSR31Feature_Dx12.cpp" />
     <ClCompile Include="shaders\reproject\mouseInputs\InputCollection.cpp" />
@@ -880,6 +908,7 @@ copy NUL "$(SolutionDir)x64\Release\a\!! EXTRACT ALL FILES TO GAME FOLDER !!" /Y
     <ClCompile Include="hooks\Vulkan_Hooks.cpp" />
     <ClCompile Include="hooks\GL_Hooks.cpp" />
     <ClCompile Include="menu\menu_common.cpp" />
+    <ClCompile Include="menu\HwMonitor.cpp" />
     <ClCompile Include="plugins\PluginApi.cpp" />
     <ClCompile Include="menu\i18n\MenuLocale.cpp"><PrecompiledHeader>NotUsing</PrecompiledHeader><AdditionalOptions>/utf-8 %(AdditionalOptions)</AdditionalOptions></ClCompile>
     <ClCompile Include="menu\i18n\MenuLocaleTables.cpp"><PrecompiledHeader>NotUsing</PrecompiledHeader><AdditionalOptions>/utf-8 %(AdditionalOptions)</AdditionalOptions></ClCompile>
@@ -943,6 +972,8 @@ copy NUL "$(SolutionDir)x64\Release\a\!! EXTRACT ALL FILES TO GAME FOLDER !!" /Y
     <ClCompile Include="shaders\bias\Bias_Dx11.cpp" />
     <ClCompile Include="shaders\auto_exposure\AE_Dx12.cpp" />
     <ClCompile Include="shaders\bias\Bias_Dx12.cpp" />
+    <ClCompile Include="shaders\color_clamp\CC_Dx12.cpp" />
+    <ClCompile Include="shaders\color_clamp\CC_Vk.cpp" />
     <ClCompile Include="shaders\format_transfer\FT_Dx12.cpp" />
     <ClCompile Include="shaders\output_scaling\OS_Dx11.cpp" />
     <ClCompile Include="shaders\output_scaling\OS_Dx12.cpp" />
@@ -966,6 +997,19 @@ copy NUL "$(SolutionDir)x64\Release\a\!! EXTRACT ALL FILES TO GAME FOLDER !!" /Y
       <AdditionalIncludeDirectories>$(ProjectDir)..\external\FidelityFX-SDK-v2\Kits\FidelityFX\api\include;$(ProjectDir)..\external\FidelityFX-SDK-v2\Kits\FidelityFX\api\internal;$(ProjectDir)..\external\FidelityFX-SDK-v2\Kits\FidelityFX\backend\dx12;$(ProjectDir)..\external\FidelityFX-SDK-v2\Kits\FidelityFX\framegeneration\fsr3\include;$(ProjectDir)..\external\FidelityFX-SDK-v2\Kits\FidelityFX\framegeneration\fsr3\internal;$(ProjectDir)..\external\FidelityFX-SDK\sdk\libs\pix;$(IntDir)ffx-of;%(AdditionalIncludeDirectories)</AdditionalIncludeDirectories>
     </ClCompile>
   </ItemGroup>
+  <ItemGroup Condition="'$(Platform)'=='x64'">
+    <ClCompile Include="$(ProjectDir)..\external\FidelityFX-SDK-v2.4\Kits\FidelityFX\api\internal\ffx_assert.cpp;$(ProjectDir)..\external\FidelityFX-SDK-v2.4\Kits\FidelityFX\api\internal\ffx_object_management.cpp;$(ProjectDir)..\external\FidelityFX-SDK-v2.4\Kits\FidelityFX\backend\vk\ffx_vk.cpp;$(ProjectDir)..\external\FidelityFX-SDK-v2.4\Kits\FidelityFX\framegeneration\fsr3\internal\ffx_opticalflow.cpp;$(ProjectDir)..\external\FidelityFX-SDK-v2.4\Kits\FidelityFX\framegeneration\fsr3\internal\ffx_opticalflow_shaderblobs.cpp">
+      <PrecompiledHeader>NotUsing</PrecompiledHeader>
+      <ObjectFileName>$(IntDir)ffx-vk\</ObjectFileName>
+      <ForcedIncludeFiles>$(ProjectDir)framegen\openfg\OpenFG_VkFfxNames.h</ForcedIncludeFiles>
+      <PreprocessorDefinitions>NOMINMAX;%(PreprocessorDefinitions)</PreprocessorDefinitions>
+      <AdditionalIncludeDirectories>$(ProjectDir)framegen\openfg\vkffx;$(ProjectDir)..\external\FidelityFX-SDK-v2.4\Kits\FidelityFX\api\include;$(ProjectDir)..\external\FidelityFX-SDK-v2.4\Kits\FidelityFX\api\internal;$(ProjectDir)..\external\FidelityFX-SDK-v2.4\Kits\FidelityFX\backend\vk;$(ProjectDir)..\external\FidelityFX-SDK-v2.4\Kits\FidelityFX\framegeneration\fsr3\include;$(ProjectDir)..\external\FidelityFX-SDK-v2.4\Kits\FidelityFX\framegeneration\fsr3\internal;$(IntDir)ffx-of-vk;%(AdditionalIncludeDirectories)</AdditionalIncludeDirectories>
+    </ClCompile>
+    <ClCompile Include="framegen\openfg\OpenFG_VkGuides.cpp">
+      <PrecompiledHeader>NotUsing</PrecompiledHeader>
+      <AdditionalIncludeDirectories>$(IntDir)ffx-of-vk;%(AdditionalIncludeDirectories)</AdditionalIncludeDirectories>
+    </ClCompile>
+  </ItemGroup>
   <ItemGroup>
     <None Include="shaders\magnifier\precompile\Magnifier_Shader_Vk.spv" />
     <None Include="shaders\fsrd_preprocess\precompile\FSRDPreprocessCommon.hlsli" />
@@ -981,6 +1025,9 @@ copy NUL "$(SolutionDir)x64\Release\a\!! EXTRACT ALL FILES TO GAME FOLDER !!" /Y
   </Target>
   <Target Name="GenerateAmdOpticalFlowShaders" BeforeTargets="ClCompile" Condition="'$(Platform)'=='x64'">
     <Exec WorkingDirectory="$(ProjectDir)" Command="powershell -NoProfile -ExecutionPolicy Bypass -File &quot;$(ProjectDir)..\tools\gen_ffx_opticalflow.ps1&quot; -SdkDirectory &quot;$(ProjectDir)..\external\FidelityFX-SDK-v2&quot; -OutputDirectory &quot;$(IntDir)ffx-of&quot;" />
+  </Target>
+  <Target Name="GenerateAmdOpticalFlowShadersVk" BeforeTargets="ClCompile" Condition="'$(Platform)'=='x64'">
+    <Exec WorkingDirectory="$(ProjectDir)" Command="powershell -NoProfile -ExecutionPolicy Bypass -File &quot;$(ProjectDir)..\tools\gen_ffx_opticalflow.ps1&quot; -SdkDirectory &quot;$(ProjectDir)..\external\FidelityFX-SDK-v2&quot; -OutputDirectory &quot;$(IntDir)ffx-of-vk&quot; -Spirv" />
   </Target>
   <ImportGroup Label="ExtensionTargets">
   </ImportGroup>

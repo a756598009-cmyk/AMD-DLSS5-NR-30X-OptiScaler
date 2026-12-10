@@ -436,6 +436,12 @@ layout(set = 0, binding = 3, std430) readonly buffer WgtE4M3 { NR_E4M3 wgt_e4m3[
 #error "N-pair weights require direct tiled B and an even number of output fragments"
 #endif
 layout(set = 0, binding = 3, std430) readonly buffer WgtPair4 { fe4m3vec4 wgt_pair4[]; };
+#ifndef NR_B_V16
+#define NR_B_V16 0
+#endif
+#if NR_B_V16 && NR_KFRAG >= 16
+layout(set = 0, binding = 3, std430) readonly buffer WgtU32x4 { uvec4 wgt_u32x4[]; };
+#endif
 #endif
 layout(set = 0, binding = 4, std430) readonly buffer WgtF16  { NR_F16  wgt_f16[]; };
 // Wide views of the same two arenas. The epilogue touches eight contiguous
@@ -1389,6 +1395,24 @@ void nr_finish_qkv_pair(NR_FRAG_ACC a, NR_FRAG_ACC b, uint tok0, uint ch0, uint 
         fb[cur][((j)+1)%NR_NFRAG][v]=w2[v]; fb[cur][((j)+1)%NR_NFRAG][v+4]=w3[v]; \
         fb[cur][((j)+1)%NR_NFRAG][v+8]=w6[v]; fb[cur][((j)+1)%NR_NFRAG][v+12]=w7[v]; \
     } }
+#if NR_B_V16 && NR_KFRAG >= 16
+// The same records through a 16-byte view: LLPC leaves the f16vec4 reads above eight 8-byte loads with an address
+// each; uvec4 elements are four 16-byte loads. With fewer k steps a chunk it already merges them (vact, projw, the
+// qkv norms: a few more instructions with the view), so only the 16-step loops take it.
+#undef NR_LDB_J
+#define NR_V16_PUT(dst, base, u) { \
+    const uint w_[4] = uint[4]((u).x, (u).y, (u).z, (u).w); \
+    for (int v = 0; v < 4; ++v) { const f16vec2 h = unpackFloat2x16(w_[v]); \
+                                  dst[(base) + 2 * v] = h.x; dst[(base) + 2 * v + 1] = h.y; } }
+#if !NR_KOFF_SPLIT || NR_DIAG_BFOLDG
+#error "NR_B_V16: the split k offsets"
+#endif
+#define NR_LDB_J(j) if (((j)&1)==0) { \
+    const uint nrq=(bbase_g[j] + bkc) / 2u + NR_BKOFF(kknext) / 2u; \
+    const uvec4 u0=wgt_u32x4[nrq],u1=wgt_u32x4[nrq+1u],u2=wgt_u32x4[nrq+32u],u3=wgt_u32x4[nrq+33u]; \
+    NR_V16_PUT(fb[cur][j], 0, u0) NR_V16_PUT(fb[cur][j], 8, u2) \
+    NR_V16_PUT(fb[cur][((j)+1)%NR_NFRAG], 0, u1) NR_V16_PUT(fb[cur][((j)+1)%NR_NFRAG], 8, u3) }
+#endif
 #elif defined(NR_B_DIRECT)
 #define NR_LDB_J(j)  NR_LOAD_B(fb[cur][j], NR_B_GLOBAL, NR_BADDR(j), NR_BSTRIDE);
 #else

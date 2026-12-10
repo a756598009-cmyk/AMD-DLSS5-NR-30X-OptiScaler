@@ -52,6 +52,18 @@ void Log(const char* format, ...)
     }
 }
 
+// Why a frame went native instead of to the host: once per reason (the format) a session, so a report says why the
+// host never started without a line per frame.
+std::vector<const char*> nativeLogged;
+template <class... Args> void Native(const char* why, Args... args)
+{
+    std::lock_guard guard(lock);
+    if (std::find(nativeLogged.begin(), nativeLogged.end(), why) != nativeLogged.end())
+        return;
+    nativeLogged.push_back(why);
+    Log(why, args...);
+}
+
 bool Replace(void** slot, void* replacement, void** original)
 {
     DWORD old = 0;
@@ -60,6 +72,18 @@ bool Replace(void** slot, void* replacement, void** original)
     *original = InterlockedExchangePointer(reinterpret_cast<PVOID volatile*>(slot), replacement);
     VirtualProtect(slot, sizeof(void*), old, &old);
     return true;
+}
+// Patches a vtable slot once. Objects of a class share one table; a slot that holds something else than the original
+// taken the first time is left alone: another table, or another hook put over ours (Steam's overlay, FusionFix),
+// whose original is ours, so taking it as ours would call each other until the stack runs out (GTA IV).
+void Hook(void** slot, void* replacement, void** original)
+{
+    if (*original && *slot != *original)
+    {
+        Native("a vtable slot holds %p, not the original %p: left as it is", *slot, *original);
+        return;
+    }
+    Replace(slot, replacement, original);
 }
 
 // [Section] in OptiScaler.ini beside the host: true, false, 1 or 0; anything else is the default.
@@ -763,11 +787,15 @@ template <class Api> struct Bridge
     {
         LUID luid {};
         if (!(window = Api::Window(game, focus)) || !Api::Luid(game, luid))
+        {
+            Native("native: no window (%p) or adapter for the game's device", window);
             return false;
+        }
         windowPresentedAt = GetTickCount64();
         HookGame(window, focus);
         startLuid = luid;
         ++status.hostStarts;
+        Log("host %u starting for window %p", status.hostStarts, window);
         starter.reset(CreateThread(
             nullptr, 0,
             [](LPVOID context) -> DWORD
@@ -911,21 +939,35 @@ template <class Api> struct Bridge
         uint32_t format = 0;
         HWND focusNow = nullptr;
         const HWND now = Api::Window(game, focusNow);
-        if (!now || !Api::Describe(back, width, height, format))
+        if (!now)
+        {
+            Native("native: no window for the game's device");
             return false;
+        }
+        if (!Api::Describe(back, width, height, format))
+        {
+            Native("native: the back buffer cannot be described");
+            return false;
+        }
         // The host serves one window. Another device of the game presenting to another window (a
         // launcher, a video or a tool view) is presented natively while the host's window is still
         // shown and presented to; a game that has moved to a new window gets a new host there (below).
         const ULONGLONG tick = GetTickCount64();
         if (window && now != window && game != device && IsWindow(window) && IsWindowVisible(window) &&
             tick - windowPresentedAt < 1000)
+        {
+            Native("native: another device presents to window %p while the host serves %p", now, window);
             return false;
+        }
         if (now == window)
             windowPresentedAt = tick;
         // A provisional buffer (The Sims 4 shows 16x16 first). Once the host owns the window its last
         // frame stays up rather than the game's API presenting under it.
         if (width < 64 || height < 64)
+        {
+            Native("native: back buffer %ux%u, the host starts at 64x64 or more", width, height);
             return link == Link::Up;
+        }
         if (link == Link::Down)
         {
             if (tick < retryAt)

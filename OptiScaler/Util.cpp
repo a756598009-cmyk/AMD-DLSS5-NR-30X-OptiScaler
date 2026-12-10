@@ -626,14 +626,14 @@ std::optional<std::filesystem::path> Util::FindFilePath(const std::filesystem::p
         return foundPath;
     }
 
-    // 3) Unreal-Engine/WinGDK fallback: check for Win64 or WinGDK in parent
+    // 3) Unreal-Engine/WinGDK fallback: check for Win64 or WinGDK in parent (and for other special games)
     std::filesystem::path parent = startDir.parent_path().parent_path();
     uint32_t cnt = 0;
     for (const char* folder : { "Win64", "WinGDK", "Win64MasterMasterSteamPGO" })
     {
         if (std::filesystem::exists(parent / folder) && std::filesystem::is_directory(parent / folder))
         {
-            // Move up two more levels from 'parent' to reach UE project root but one level for KCD2
+            // Move up two more levels from 'parent' to reach UE project root, but one level for KCD2
             std::filesystem::path gameRoot;
             if (cnt < 2)
             {
@@ -675,6 +675,52 @@ std::optional<std::filesystem::path> Util::FindFilePath(const std::filesystem::p
         }
 
         cnt++;
+    }
+
+    // 4) Optional extended search for special games. Search for Plugins and its subdirectories
+    if (State::Instance().gameQuirks & GameQuirk::ExtendedSearch)
+
+    {
+        std::filesystem::path ancestor = startDir;
+        for (uint32_t level = 0; level < 4 && !ancestor.empty(); ++level)
+        {
+            std::vector<std::filesystem::path> pluginRoots;
+            std::error_code ec;
+            if (std::filesystem::is_directory(ancestor, ec) && !ec)
+            {
+                std::filesystem::recursive_directory_iterator it(
+                    ancestor, std::filesystem::directory_options::skip_permission_denied, ec);
+                const std::filesystem::recursive_directory_iterator end;
+                while (!ec && it != end)
+                {
+                    if (it.depth() >= 5)
+                        it.disable_recursion_pending();
+                    std::error_code entryEc;
+                    if (it->is_directory(entryEc) && !entryEc && it->path().filename() == L"Plugins")
+                    {
+                        pluginRoots.push_back(it->path());
+                        it.disable_recursion_pending();
+                    }
+                    it.increment(ec);
+                }
+            }
+            for (const auto& pluginRoot : pluginRoots)
+            {
+                LOG_INFO(L"Extended search: searching at {}", pluginRoot.wstring());
+                if (auto foundPath = SearchDirectoryBFS(pluginRoot))
+                {
+                    LOG_INFO(L"{} found by extended search at {}", fileName.wstring(), foundPath.value().wstring());
+                    return foundPath;
+                }
+            }
+
+            if (!pluginRoots.empty())
+                break;
+            const auto parentPath = ancestor.parent_path();
+            if (parentPath == ancestor)
+                break;
+            ancestor = parentPath;
+        }
     }
 
     // Not found anywhere
@@ -1096,4 +1142,61 @@ void Util::SetFlagEnvVar(const wchar_t* name, bool enabled)
         if (auto ucrtPutenv = reinterpret_cast<decltype(&_wputenv_s)>(GetProcAddress(ucrt, "_wputenv_s")))
             ucrtPutenv(name, crtValue);
     }
+}
+
+static void* NtdllExport(const char* name)
+{
+    auto module = reinterpret_cast<BYTE*>(GetModuleHandleW(L"ntdll.dll"));
+    if (module == nullptr)
+        return nullptr;
+
+    auto dos = reinterpret_cast<IMAGE_DOS_HEADER*>(module);
+    if (dos->e_magic != IMAGE_DOS_SIGNATURE)
+        return nullptr;
+
+    auto nt = reinterpret_cast<IMAGE_NT_HEADERS*>(module + dos->e_lfanew);
+    if (nt->Signature != IMAGE_NT_SIGNATURE)
+        return nullptr;
+
+    const auto& dir = nt->OptionalHeader.DataDirectory[IMAGE_DIRECTORY_ENTRY_EXPORT];
+    if (dir.VirtualAddress == 0)
+        return nullptr;
+
+    auto exports = reinterpret_cast<IMAGE_EXPORT_DIRECTORY*>(module + dir.VirtualAddress);
+    auto names = reinterpret_cast<DWORD*>(module + exports->AddressOfNames);
+    auto ordinals = reinterpret_cast<WORD*>(module + exports->AddressOfNameOrdinals);
+    auto functions = reinterpret_cast<DWORD*>(module + exports->AddressOfFunctions);
+
+    for (DWORD i = 0; i < exports->NumberOfNames; i++)
+    {
+        if (std::strcmp(reinterpret_cast<const char*>(module + names[i]), name) == 0)
+            return module + functions[ordinals[i]];
+    }
+
+    return nullptr;
+}
+
+const char* Util::WineVersion()
+{
+    static const char* version = []() -> const char*
+    {
+        auto get = reinterpret_cast<const char*(CDECL*)()>(NtdllExport("wine_get_version"));
+        return get ? get() : nullptr;
+    }();
+
+    return version;
+}
+
+const char* Util::WineBuildId()
+{
+    static const char* build = []() -> const char*
+    {
+        if (!IsWine())
+            return nullptr;
+
+        auto get = reinterpret_cast<const char*(CDECL*)()>(NtdllExport("wine_get_build_id"));
+        return get ? get() : nullptr;
+    }();
+
+    return build;
 }

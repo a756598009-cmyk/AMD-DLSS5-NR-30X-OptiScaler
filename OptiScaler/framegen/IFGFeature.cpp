@@ -163,6 +163,12 @@ int IFGFeature::GetDispatchIndex(UINT64& willDispatchFrame)
 
 bool IFGFeature::IsActive() { return _isActive || _waitingNewFrameData; }
 
+void IFGFeature::Disable()
+{
+    Deactivate();
+    _waitingNewFrameData = false;
+}
+
 bool IFGFeature::IsPaused() { return _targetFrame != 0 && _targetFrame >= _frameCount; }
 
 bool IFGFeature::IsDispatched() { return _lastDispatchedFrame == _frameCount; }
@@ -238,6 +244,15 @@ void IFGFeature::SetCameraData(float cameraPosition[3], float cameraUp[3], float
     std::memcpy(_cameraUp[index], cameraUp, 3 * sizeof(float));
     std::memcpy(_cameraRight[index], cameraRight, 3 * sizeof(float));
     std::memcpy(_cameraForward[index], cameraForward, 3 * sizeof(float));
+}
+
+void IFGFeature::SetClipMatrices(const float clipToPrevClip[16], const float prevClipToClip[16], int index)
+{
+    if (index < 0)
+        index = GetIndex();
+
+    std::memcpy(_clipToPrevClip[index], clipToPrevClip, 16 * sizeof(float));
+    std::memcpy(_prevClipToClip[index], prevClipToClip, 16 * sizeof(float));
 }
 
 void IFGFeature::SetFrameTimeDelta(double delta, int index)

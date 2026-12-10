@@ -113,7 +113,18 @@ void EnsureExternalRawInputSinkLocked()
     }
 
     if (_state.ExternalRawInputSinkRegistered && _state.ExternalRawInputSinkHwnd != nullptr)
-        return;
+    {
+        // Only the thread that made the sink reads it. When the frames move to another thread for good (OpenFG's
+        // pacer presents after the first frames), the sink is made again there and the old one closes on its thread.
+        if (IsExternalRawInputSinkOnCurrentThreadLocked() || GetTickCount64() - _state.ExternalRawInputSinkPumpTick < 1000)
+            return;
+
+        LOG_INFO("external raw input sink moves from thread {} to {}", _state.ExternalRawInputSinkThreadId,
+                 GetCurrentThreadId());
+        PostMessageW(_state.ExternalRawInputSinkHwnd, WM_CLOSE, 0, 0);
+        _state.ExternalRawInputSinkHwnd = nullptr;
+        _state.ExternalRawInputSinkRegistered = false;
+    }
 
     if (!RegisterExternalRawInputSinkClass())
         return;
@@ -158,6 +169,7 @@ void EnsureExternalRawInputSinkLocked()
 
     _state.ExternalRawInputSinkHwnd = hwnd;
     _state.ExternalRawInputSinkThreadId = GetCurrentThreadId();
+    _state.ExternalRawInputSinkPumpTick = GetTickCount64();
     _state.ExternalRawInputSinkRegistered = true;
 
     LOG_INFO("external raw input sink registered hwnd:{} threadId:{} target:{} targetPid:{}", static_cast<void*>(hwnd),
@@ -179,6 +191,7 @@ void PumpExternalRawInputSinkLocked()
         return;
     }
 
+    _state.ExternalRawInputSinkPumpTick = GetTickCount64();
     MSG msg {};
     UINT pumped = 0;
 

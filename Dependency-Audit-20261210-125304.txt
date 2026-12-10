@@ -1,0 +1,31 @@
+﻿旧版 external 目录：
+AntiLag2-SDK
+directx_agility_sdk
+FidelityFX-SDK
+FidelityFX-SDK-v2
+FidelityFX-SDK-v2.4
+freetype
+latencyflex
+magic_enum
+nlohmann
+nvapi
+nvngx_dlss_sdk
+simpleini
+spdlog
+streamline
+streamline1
+unordered_dense
+vulkan
+xess
+
+新版 external 目录：
+AntiLag2-SDK
+directx_agility_sdk
+FidelityFX-SDK-v2
+freetype
+latencyflex
+nlohmann
+nvngx_dlss_sdk
+spdlog
+streamline
+streamline1

@@ -65,6 +65,13 @@ uint64_t GetTimestamp();
 
 void SetFlagEnvVar(const wchar_t* name, bool enabled);
 
+// Wine's version (ntdll's wine_get_version) when the game runs under Wine or Proton, else nullptr. Read once from
+// ntdll's export table, so it works before DllMain's Wine check and past patches that hide the export.
+const char* WineVersion();
+// Wine's build id (wine_get_build_id), Proton's own name in it, or nullptr
+const char* WineBuildId();
+inline bool IsWine() { return WineVersion() != nullptr; }
+
 template <typename T> void DelayedDestroy(std::unique_ptr<T> ptr)
 {
     std::thread([p = std::move(ptr)]() mutable { std::this_thread::sleep_for(std::chrono::seconds(2)); }).detach();

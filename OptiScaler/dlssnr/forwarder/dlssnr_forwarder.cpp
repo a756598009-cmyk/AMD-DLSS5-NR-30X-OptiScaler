@@ -149,7 +149,7 @@ extern "C"
     // parameter setter the D3D12 path uses for ID3D12Resource*.
     // ---------------------------------------------------------------------------------------------
 
-    using PFN_NrVkInitExt = int(__cdecl*)(unsigned long long, const wchar_t*, void*, void*, void*, const void*, int);
+    using PFN_NrVkInitExt = int(__cdecl*)(unsigned long long, const wchar_t*, void*, void*, void*, int, const void*);
     using PFN_NrVkCreate = int(__cdecl*)(void*, int, const void*, void**);
     using PFN_NrVkEvaluate = int(__cdecl*)(void*, const void*, const void*, void*);
 
@@ -675,7 +675,7 @@ extern "C"
         // Assigned rather than returned directly. A tail call becomes a jmp, and the snippet resolves its
         // caller from the return address -- so tail calling hands it whoever called this instead of this
         // module, and the caller gate rejects it before a single argument is read.
-        volatile int result = g_vk.init(0x0, dataPath, instance, physicalDevice, device, nullptr, sdkVersion);
+        volatile int result = g_vk.init(0x0, dataPath, instance, physicalDevice, device, sdkVersion, nullptr);
 
         dlssnr_vk_last_init = (int) result;
         g_vk.initialised = result == 1;

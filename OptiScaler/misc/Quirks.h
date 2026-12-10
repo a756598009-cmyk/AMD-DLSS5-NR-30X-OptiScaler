@@ -36,6 +36,7 @@ enum class GameQuirk : uint64_t
     HideFsr4FromGame,          // Leave FSR 4 out of the FFX version list the game sees (BeamNG)
     DisableXeSSInputs,         // Don't answer the game's XeSS calls (Crimson Desert)
     MochizukiPreprocessOn,     // mochizuki pre-process on by default (Crimson Desert)
+    ExtendedSearch,            // Extend the search when normal lookup fails (Phantom Blade Zero)
     // Don't forget to add the new entry to printQuirks
     _
 };

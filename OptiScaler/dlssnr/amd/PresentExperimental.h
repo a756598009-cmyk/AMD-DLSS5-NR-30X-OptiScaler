@@ -7,6 +7,7 @@
 #include "Foveation.h"
 #include "ResidualStabilizer.h"
 #include "StallWatch.h"
+#include <framegen/openfg/OpenFG_Bridge.h>
 #include <Config.h>
 #include <State.h>
 #include <Logger.h>
@@ -16,7 +17,12 @@
 #include <d3d11_4.h>
 #include <dxgi1_4.h>
 #include <cstring>
+#include <tuple>
+#include <filesystem>
+#include <format>
+#include <fstream>
 #include <algorithm>
+#include <atomic>
 #include <cmath>
 #include <mutex>
 #include <memory>
@@ -44,8 +50,11 @@ using Microsoft::WRL::ComPtr;
 inline bool IsTarget() { return Config::Instance()->DlssNrPresent.value_or_default(); }
 inline std::string status = "NR without upscaling: waiting for a D3D9, D3D11, D3D12, Vulkan or OpenGL frame";
 inline std::mutex mutex;
-// The runtime loads once per process and stays on the device it was built on.
+// The runtime loads once per process and stays on the device it was built on, until the upscaler path takes NR over
+// from a mochizuki network (ReleaseForUpscaler); the next frame without an upscaler builds it again.
 inline bool runtimeLoaded = false;
+// A context holds a mochizuki network: read by the upscaler path every frame without taking `mutex`.
+inline std::atomic<bool> holdsNetwork { false };
 inline void Check(HRESULT h)
 {
     if (FAILED(h))
@@ -103,9 +112,11 @@ struct Context
     ComPtr<ID3D12DescriptorHeap> rtvHeap;
     FfxOpticalflowContext flowContext {};
     std::vector<unsigned char> flowScratch;
-    ComPtr<ID3D12Resource> flowInput, flowSparse, flowScd;
+    // flowHeld: the last motion made, given again on a frame Optical Flow calls a scene change (it zeroes its vectors
+    // then). flowScdClear: CPU copy of flowScd's UAV, for its clear before each dispatch.
+    ComPtr<ID3D12Resource> flowInput, flowSparse, flowScd, flowHeld;
     ComPtr<ID3D12Resource> flowScdReadback;
-    ComPtr<ID3D12DescriptorHeap> flowHeap;
+    ComPtr<ID3D12DescriptorHeap> flowHeap, flowScdClear;
     ComPtr<ID3D12RootSignature> flowRoot;
     ComPtr<ID3D12PipelineState> flowDensify;
     bool flowCreated = false, flowFailed = false;
@@ -215,6 +226,7 @@ struct Context
         flowInput.Reset();
         flowSparse.Reset();
         flowScd.Reset();
+        flowHeld.Reset();
         flowScdReadback.Reset();
         input.Reset();
         output.Reset();
@@ -234,6 +246,20 @@ struct Context
             stabilizer->Invalidate();
         stableLast = false;
         lastFlowValid = false;
+    }
+    // The mochizuki network and what NR keeps with it, once the GPU finished this context's last frame. Kept when it
+    // has not (a timeout, a removed device): the GPU may still read it.
+    bool ReleaseNetwork()
+    {
+        if (!mochizuki || !WaitForFrame())
+            return false;
+        heldBack.Reset();
+        ResetSize();
+        mochizuki.reset();
+        stabilizer.reset();
+        foveation.reset();
+        neuralTimer.reset();
+        return true;
     }
     Context(ID3D12Device* d, ID3D12CommandQueue* q) : device(d), queue(q)
     {
@@ -293,10 +319,11 @@ struct Context
     }
     bool FlowReady()
     {
-        if (flowCreated)
-            return true;
+        // A context made before a later step failed stays unused.
         if (flowFailed)
             return false;
+        if (flowCreated)
+            return true;
         try
         {
             flowScratch.resize(ffxGetScratchMemorySizeDX12(FFX_OPTICALFLOW_CONTEXT_COUNT));
@@ -317,6 +344,7 @@ struct Context
                 Texture(DXGI_FORMAT_R16G16_SINT, D3D12_RESOURCE_FLAG_ALLOW_UNORDERED_ACCESS, v.width, v.height);
             flowScd = Texture(DXGI_FORMAT_R32_UINT, D3D12_RESOURCE_FLAG_ALLOW_UNORDERED_ACCESS, s.width,
                               std::max(s.height, 1u));
+            flowHeld = Texture(DXGI_FORMAT_R32_UINT, D3D12_RESOURCE_FLAG_ALLOW_UNORDERED_ACCESS);
             D3D12_HEAP_PROPERTIES hp {};
             hp.Type = D3D12_HEAP_TYPE_READBACK;
             D3D12_RESOURCE_DESC readback {};
@@ -330,17 +358,23 @@ struct Context
                                                   nullptr, IID_PPV_ARGS(&flowScdReadback)));
             D3D12_DESCRIPTOR_HEAP_DESC hd {};
             hd.Type = D3D12_DESCRIPTOR_HEAP_TYPE_CBV_SRV_UAV;
-            hd.NumDescriptors = 5;
+            hd.NumDescriptors = 8;
             hd.Flags = D3D12_DESCRIPTOR_HEAP_FLAG_SHADER_VISIBLE;
             Check(device->CreateDescriptorHeap(&hd, IID_PPV_ARGS(&flowHeap)));
-            D3D12_DESCRIPTOR_RANGE ranges[2] {};
+            hd.NumDescriptors = 1;
+            hd.Flags = D3D12_DESCRIPTOR_HEAP_FLAG_NONE;
+            Check(device->CreateDescriptorHeap(&hd, IID_PPV_ARGS(&flowScdClear)));
+            // Densify's table, from slot 2: t0 vectors, t1 depth, u0 motion, t2 scene change, u1 held motion
+            D3D12_DESCRIPTOR_RANGE ranges[4] {};
             ranges[0] = { D3D12_DESCRIPTOR_RANGE_TYPE_SRV, 2, 0, 0, 0 };
             ranges[1] = { D3D12_DESCRIPTOR_RANGE_TYPE_UAV, 1, 0, 0, 2 };
+            ranges[2] = { D3D12_DESCRIPTOR_RANGE_TYPE_SRV, 1, 2, 0, 3 };
+            ranges[3] = { D3D12_DESCRIPTOR_RANGE_TYPE_UAV, 1, 1, 0, 4 };
             D3D12_ROOT_PARAMETER params[2] {};
             params[0].ParameterType = D3D12_ROOT_PARAMETER_TYPE_DESCRIPTOR_TABLE;
-            params[0].DescriptorTable = { 2, ranges };
+            params[0].DescriptorTable = { 4, ranges };
             params[1].ParameterType = D3D12_ROOT_PARAMETER_TYPE_32BIT_CONSTANTS;
-            params[1].Constants = { 0, 0, 3 };
+            params[1].Constants = { 0, 0, 4 };
             D3D12_ROOT_SIGNATURE_DESC signature {};
             signature.NumParameters = 2;
             signature.pParameters = params;
@@ -348,8 +382,13 @@ struct Context
             Check(D3D12SerializeRootSignature(&signature, D3D_ROOT_SIGNATURE_VERSION_1, &sig, nullptr));
             Check(
                 device->CreateRootSignature(0, sig->GetBufferPointer(), sig->GetBufferSize(), IID_PPV_ARGS(&flowRoot)));
+            // On a frame Optical Flow calls a scene change its vectors are zero (a flash in the game is one): the
+            // motion made last is given again, else frame generation cross-fades two positions of every edge.
+            // held is packed half2 in R32_UINT: the d3dcompiler_47 some games ship (Rise of the Tomb Raider) refuses
+            // a typed UAV load of anything else.
             const char* shader = R"(Texture2D<int2> src:register(t0); Texture2D<float> depth:register(t1);
-                RWTexture2D<float2> dst:register(u0); cbuffer C:register(b0){uint w,h,useDepth;}
+                RWTexture2D<float2> dst:register(u0); Texture2D<uint> scd:register(t2);
+                RWTexture2D<uint> held:register(u1); cbuffer C:register(b0){uint w,h,useDepth,hold;}
                 [numthreads(8,8,1)] void main(uint3 p:SV_DispatchThreadID){
                 if(p.x>=w||p.y>=h)return; float2 q=(float2(p.xy)+0.5)/8.0-0.5;
                 int2 a=int2(floor(q)); float2 t=frac(q); uint sw,sh; src.GetDimensions(sw,sh);
@@ -361,10 +400,15 @@ struct Context
                 float zb=depth.Load(int3(z,0)); float r=abs(zp-zb)/max(max(zp,zb),1e-6)/0.1;
                 k*=1.0/(1.0+r*r)+1e-3;}
                 v+=k*float2(src.Load(int3(b,0)));sum+=k;}
-                dst[p.xy]=v/max(sum,1e-9);})";
+                uint hv=held[p.xy];
+                float2 m=hold!=0&&(scd.Load(int3(1,0,0))&1)!=0?f16tof32(uint2(hv,hv>>16)):v/max(sum,1e-9);
+                dst[p.xy]=m;held[p.xy]=f32tof16(m.x)|(f32tof16(m.y)<<16);})";
             ComPtr<ID3DBlob> b, e;
-            Check(D3DCompile(shader, strlen(shader), "Optical Flow densify", nullptr, nullptr, "main", "cs_5_0", 0, 0,
-                             &b, &e));
+            const auto compiled = D3DCompile(shader, strlen(shader), "Optical Flow densify", nullptr, nullptr, "main",
+                                             "cs_5_0", 0, 0, &b, &e);
+            if (FAILED(compiled) && e)
+                LOG_WARN("NR without upscaling: {}", (const char*) e->GetBufferPointer());
+            Check(compiled);
             D3D12_COMPUTE_PIPELINE_STATE_DESC pd {};
             pd.pRootSignature = flowRoot.Get();
             pd.CS = { b->GetBufferPointer(), b->GetBufferSize() };
@@ -373,6 +417,7 @@ struct Context
         }
         catch (...)
         {
+            LOG_WARN("NR without upscaling: FidelityFX Optical Flow unavailable, frame generation gets no guides");
             flowFailed = true;
             return false;
         }
@@ -398,6 +443,71 @@ struct Context
             device->CreateShaderResourceView(resource, &v, handle);
         }
     }
+    // openfg-dump (OpenFG::DumpFolder): this frame's image, guides and Optical Flow buffers as raw rows beside OpenFG's
+    // name, readback, "name width height format rowpitch"
+    std::vector<std::tuple<const char*, ComPtr<ID3D12Resource>, std::string>> dumpReadbacks;
+    void DumpRecord(ID3D12Resource* back, D3D12_RESOURCE_STATES backState)
+    {
+        dumpReadbacks.clear();
+        const std::pair<const char*, ID3D12Resource*> items[] = {
+            { "fi_input", input.Get() },      { "fi_back", back },           { "fi_motion", motion.Get() },
+            { "fi_depth", depth.Get() },      { "fi_flow_sparse", flowSparse.Get() },
+            { "fi_flow_input", flowInput.Get() }, { "fi_flow_scd", flowScd.Get() }, { "fi_flow_held", flowHeld.Get() }
+        };
+        for (auto [name, r] : items)
+        {
+            if (!r)
+                continue;
+            auto desc = r->GetDesc();
+            D3D12_PLACED_SUBRESOURCE_FOOTPRINT fp {};
+            UINT64 total = 0;
+            device->GetCopyableFootprints(&desc, 0, 1, 0, &fp, nullptr, nullptr, &total);
+            D3D12_HEAP_PROPERTIES hp { D3D12_HEAP_TYPE_READBACK };
+            D3D12_RESOURCE_DESC bd {};
+            bd.Dimension = D3D12_RESOURCE_DIMENSION_BUFFER;
+            bd.Width = total;
+            bd.Height = bd.DepthOrArraySize = bd.MipLevels = 1;
+            bd.SampleDesc.Count = 1;
+            bd.Layout = D3D12_TEXTURE_LAYOUT_ROW_MAJOR;
+            ComPtr<ID3D12Resource> rb;
+            if (FAILED(device->CreateCommittedResource(&hp, D3D12_HEAP_FLAG_NONE, &bd, D3D12_RESOURCE_STATE_COPY_DEST,
+                                                       nullptr, IID_PPV_ARGS(&rb))))
+                continue;
+            const auto state = r == back ? backState : D3D12_RESOURCE_STATE_COMMON;
+            Transition(cmd.Get(), r, state, D3D12_RESOURCE_STATE_COPY_SOURCE);
+            D3D12_TEXTURE_COPY_LOCATION src {}, dst {};
+            src.pResource = r;
+            src.Type = D3D12_TEXTURE_COPY_TYPE_SUBRESOURCE_INDEX;
+            dst.pResource = rb.Get();
+            dst.Type = D3D12_TEXTURE_COPY_TYPE_PLACED_FOOTPRINT;
+            dst.PlacedFootprint = fp;
+            cmd->CopyTextureRegion(&dst, 0, 0, 0, &src, nullptr);
+            Transition(cmd.Get(), r, D3D12_RESOURCE_STATE_COPY_SOURCE, state);
+            dumpReadbacks.emplace_back(name, rb, std::format("{} {} {} {} {}\n", name, desc.Width, desc.Height,
+                                                             (int) desc.Format, fp.Footprint.RowPitch));
+        }
+    }
+    void DumpWrite(const std::filesystem::path& dir)
+    {
+        if (dumpReadbacks.empty() || !WaitForFrame())
+            return;
+        std::error_code ec;
+        std::filesystem::create_directories(dir, ec);
+        std::ofstream meta(dir / "fi_meta.txt");
+        for (auto& [name, rb, line] : dumpReadbacks)
+        {
+            void* p = nullptr;
+            meta << line;
+            if (FAILED(rb->Map(0, nullptr, &p)))
+                continue;
+            std::ofstream(dir / (std::string(name) + ".bin"), std::ios::binary)
+                .write((const char*) p, (std::streamsize) rb->GetDesc().Width);
+            rb->Unmap(0, nullptr);
+        }
+        meta << std::format("flowFrames {} flowValid {} reset {}\n", flowFrames, lastFlowValid, lastReset);
+        dumpReadbacks.clear();
+        LOG_INFO("NR without upscaling: guides dumped in {}", wstring_to_string(dir.wstring()));
+    }
     bool RecordFlow(bool realDepth)
     {
         if (!FlowReady())
@@ -409,8 +519,25 @@ struct Context
         FlowView(2, flowSparse.Get(), DXGI_FORMAT_R16G16_SINT, false);
         FlowView(3, depth.Get(), DXGI_FORMAT_R32_FLOAT, false);
         FlowView(4, motion.Get(), DXGI_FORMAT_R16G16_FLOAT, true);
+        FlowView(5, flowScd.Get(), DXGI_FORMAT_R32_UINT, false);
+        FlowView(6, flowHeld.Get(), DXGI_FORMAT_R32_UINT, true);
+        FlowView(7, flowScd.Get(), DXGI_FORMAT_R32_UINT, true);
+        D3D12_UNORDERED_ACCESS_VIEW_DESC scdView {};
+        scdView.ViewDimension = D3D12_UAV_DIMENSION_TEXTURE2D;
+        scdView.Format = DXGI_FORMAT_R32_UINT;
+        device->CreateUnorderedAccessView(flowScd.Get(), nullptr, &scdView,
+                                          flowScdClear->GetCPUDescriptorHandleForHeapStart());
         ID3D12DescriptorHeap* heaps[] = { flowHeap.Get() };
         cmd->SetDescriptorHeaps(1, heaps);
+        // Optical Flow zeroes its vectors for four frames after a scene change it detects, from history bits it keeps
+        // in flowScd. Without them only the frame it detects one on has none (and densify gives the held motion there).
+        // The score it writes, read by ReadSceneCut, is this frame's own.
+        Transition(cmd.Get(), flowScd.Get(), D3D12_RESOURCE_STATE_COMMON, D3D12_RESOURCE_STATE_UNORDERED_ACCESS);
+        const UINT zero[4] = {};
+        cmd->ClearUnorderedAccessViewUint({ table.ptr + UINT64(7) * inc },
+                                          flowScdClear->GetCPUDescriptorHandleForHeapStart(), flowScd.Get(), zero, 0,
+                                          nullptr);
+        Transition(cmd.Get(), flowScd.Get(), D3D12_RESOURCE_STATE_UNORDERED_ACCESS, D3D12_RESOURCE_STATE_COMMON);
         cmd->SetComputeRootSignature(root.Get());
         const UINT size[] = { width, height };
         cmd->SetComputeRoot32BitConstants(1, 2, size, 0);
@@ -447,15 +574,22 @@ struct Context
             cmd->SetDescriptorHeaps(1, heaps);
             cmd->SetComputeRootSignature(flowRoot.Get());
             cmd->SetPipelineState(flowDensify.Get());
-            const UINT constants[] = { width, height, realDepth ? 1u : 0u };
-            cmd->SetComputeRoot32BitConstants(1, 3, constants, 0);
+            // hold: the held motion exists from the second valid frame on
+            const UINT constants[] = { width, height, realDepth ? 1u : 0u, flowFrames > 7 ? 1u : 0u };
+            cmd->SetComputeRoot32BitConstants(1, 4, constants, 0);
             table.ptr += UINT64(2) * inc;
             cmd->SetComputeRootDescriptorTable(0, table);
             Transition(cmd.Get(), motion.Get(), D3D12_RESOURCE_STATE_NON_PIXEL_SHADER_RESOURCE,
                        D3D12_RESOURCE_STATE_UNORDERED_ACCESS);
+            Transition(cmd.Get(), flowHeld.Get(), D3D12_RESOURCE_STATE_COMMON, D3D12_RESOURCE_STATE_UNORDERED_ACCESS);
+            Transition(cmd.Get(), flowScd.Get(), D3D12_RESOURCE_STATE_COMMON,
+                       D3D12_RESOURCE_STATE_NON_PIXEL_SHADER_RESOURCE);
             cmd->Dispatch((width + 7) / 8, (height + 7) / 8, 1);
             Transition(cmd.Get(), motion.Get(), D3D12_RESOURCE_STATE_UNORDERED_ACCESS,
                        D3D12_RESOURCE_STATE_NON_PIXEL_SHADER_RESOURCE);
+            Transition(cmd.Get(), flowHeld.Get(), D3D12_RESOURCE_STATE_UNORDERED_ACCESS, D3D12_RESOURCE_STATE_COMMON);
+            Transition(cmd.Get(), flowScd.Get(), D3D12_RESOURCE_STATE_NON_PIXEL_SHADER_RESOURCE,
+                       D3D12_RESOURCE_STATE_COMMON);
         }
         Transition(cmd.Get(), flowSparse.Get(), D3D12_RESOURCE_STATE_NON_PIXEL_SHADER_RESOURCE,
                    D3D12_RESOURCE_STATE_COMMON);
@@ -703,6 +837,7 @@ struct Context
             foveation->Idle();
         if (record && mochizuki)
         {
+            holdsNetwork = true;
             result = mochizuki->Record(cmd.Get(), in, settings);
             if (result)
             {
@@ -771,6 +906,9 @@ struct Context
             if (auto ms = neuralTimer->ReadGpuTime(queue.Get()); ms.has_value() && ms.value() > .1)
                 DlssNr::AmdBridge::ReportNeuralMs(static_cast<float>(ms.value()));
         }
+        const auto dumpDir = OpenFG::DumpFolder();
+        if (!dumpDir.empty())
+            DumpRecord(back, backState);
         Check(cmd->Close());
         ID3D12CommandList* lists[] = { cmd.Get() };
         Check(queue->Signal(started.Get(), ++startSerial));
@@ -789,6 +927,8 @@ struct Context
             backend->Submitted(queue.Get(), 1, lists);
         }
         Check(queue->Signal(fence.Get(), ++serial));
+        if (!dumpDir.empty())
+            DumpWrite(dumpDir);
         if (!pipelined)
             ReleaseBackBuffer();
         if (!stopped)
@@ -1656,6 +1796,40 @@ inline void BeforeResize()
         context->BeforeResize();
     if (bridge11)
         bridge11->BeforeResize();
+}
+// The upscaler path is about to run NR (AmdBridge Run, on the game's render thread): the mochizuki network NR without
+// upscaling built is freed first, so the upscaler path's own fits in the VRAM. NR without upscaling stands aside while
+// the upscaler lives and builds its network again at its first frame after it. danielblnc's runtime here
+// (AmdPreSr::Backend) is never unloaded and stays.
+inline void ReleaseForUpscaler()
+{
+    if (!holdsNetwork.load(std::memory_order_acquire) ||
+        DlssNr::Backend::MochizukiPlacementNow() == DlssNr::Backend::MochizukiPlace::Present)
+        return;
+    Lock g;
+    const auto start = GetTickCount64();
+    // The runtime stays loaded for the upscaler path's backend and the next build here.
+    HMODULE pinned = nullptr;
+    GetModuleHandleExW(GET_MODULE_HANDLE_EX_FLAG_PIN, L"MochizukiNrRuntime.dll", &pinned);
+    std::vector<Context*> all = contexts;
+    all.push_back(context);
+    if (bridge11)
+        all.push_back(bridge11->engine);
+    std::sort(all.begin(), all.end());
+    all.erase(std::unique(all.begin(), all.end()), all.end());
+    bool kept = false;
+    for (auto c : all)
+        if (c && c->mochizuki && !c->ReleaseNetwork())
+            kept = true;
+    // Tried once per takeover: a frame that did not finish would make every upscaler frame wait for it. A kept
+    // network serves NR without upscaling again once the upscaler goes.
+    holdsNetwork = false;
+    if (!kept)
+        runtimeLoaded = false;
+    LOG_INFO("NR without upscaling: the upscaler took NR over; {} ({} ms)",
+             kept ? "its mochizuki network is kept, the GPU has not finished its last frame"
+                  : "its mochizuki network was released",
+             GetTickCount64() - start);
 }
 // The motion and depth last handed to XeFG, which keeps plain pointers to them and may still read them on its own
 // queue: a resize of XeFG's swapchain holds them until it returns.

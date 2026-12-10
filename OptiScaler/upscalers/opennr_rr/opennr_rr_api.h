@@ -99,6 +99,14 @@ enum OnrRrBackendChoice {
     ONR_RR_BACKEND_CHOICE_VULKAN = 2,
 };
 
+// OnrRrCreateInfo.compiler: which kernel set the host wants on RX 9000. With the ACO set, Legacy (fast mode off) still
+// runs the default set through LLPC.
+enum OnrRrCompilerChoice {
+    ONR_RR_COMPILER_DEFAULT = 0,  // the ACO set on D3D12 when its files are there, else the default set (LLPC)
+    ONR_RR_COMPILER_ACO = 1,      // the ACO set when its files are there (D3D12 and Vulkan), else the default set
+    ONR_RR_COMPILER_LLPC = 2,     // the default set through the driver's compiler, as 0.1.7
+};
+
 enum OnrRrFrameFlags {
     ONR_RR_FRAME_RESET = 1u << 0,          // drop the history (camera cut)
     ONR_RR_FRAME_HW_DEPTH = 1u << 1,       // depth is the hardware (NDC) depth, not linear view depth
@@ -135,10 +143,15 @@ typedef struct OnrRrCreateInfo {
     // Optional tail (size may be ONR_RR_CREATE_INFO_SIZE_V2 without it): the game's Vulkan device (ABI 5). With it
     // d3d12_device and backend are not read and the frames go through RecordVk.
     const struct OnrRrVkDevice* vk_device;
+    // Optional tail (size may be ONR_RR_CREATE_INFO_SIZE_V3 without it): OnrRrCompilerChoice. The ACO set is
+    // data_dir\shaders-aco with its offline records in data_dir\aco\<gfx1200|gfx1201>. Runtimes before 0.1.8 ignore it
+    // (LLPC).
+    uint32_t compiler;
 } OnrRrCreateInfo;
 
 #define ONR_RR_CREATE_INFO_SIZE_V1 ((uint32_t)offsetof(OnrRrCreateInfo, backend))
 #define ONR_RR_CREATE_INFO_SIZE_V2 ((uint32_t)offsetof(OnrRrCreateInfo, vk_device))
+#define ONR_RR_CREATE_INFO_SIZE_V3 ((uint32_t)offsetof(OnrRrCreateInfo, compiler))
 
 // The game's Vulkan device (ABI 5). Its instance must be Vulkan 1.3 or later and the device created with the create
 // info PrepareVkDevice gave; queue_family / queue_index: the queue FinishVkDevice named, which the host never uses.
@@ -232,9 +245,14 @@ typedef struct OnrRrInfo {
     // Optional tail (size may be ONR_RR_INFO_SIZE_V1; older runtimes leave it as it was)
     uint32_t backend;              // OnrRrBackend running now
     char backend_message[124];     // UTF-8: why D3D12 is not used (empty when it is, or when it was not asked for)
+    // Optional tail (size may be ONR_RR_INFO_SIZE_V2; older runtimes leave it as it was)
+    uint32_t compiler;             // the kernels in use: 0 the default set (LLPC), 1 the ACO set, 2 the ACO set with
+                                   // Legacy on the default set (LLPC, the same image and faster there)
+    char compiler_message[124];    // UTF-8: why the ACO set was asked for and is not used (empty otherwise)
 } OnrRrInfo;
 
 #define ONR_RR_INFO_SIZE_V1 ((uint32_t)offsetof(OnrRrInfo, backend))
+#define ONR_RR_INFO_SIZE_V2 ((uint32_t)offsetof(OnrRrInfo, compiler))
 
 typedef struct OnrRrApi {
     uint32_t abi_version;

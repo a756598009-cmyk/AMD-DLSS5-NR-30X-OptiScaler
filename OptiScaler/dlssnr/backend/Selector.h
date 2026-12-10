@@ -4,7 +4,10 @@
 namespace DlssNr::Backend
 {
 Kind RequestedKind();
+// Under Wine danielblnc and lmxxf come back as Off: they need HIP
 Kind ActiveKindFromConfig();
+// Under Wine with danielblnc or lmxxf picked: why NR stays off, for the menu. nullptr otherwise.
+const char* LinuxUnavailableNote();
 // The DLL behind Kind::Lmxxf: Rdna2NrRuntime.dll when NrBackend (at launch) is rdna2 or hexneural, else
 // LmxxfNrRuntime.dll.
 const wchar_t* LmxxfRuntimeFile();

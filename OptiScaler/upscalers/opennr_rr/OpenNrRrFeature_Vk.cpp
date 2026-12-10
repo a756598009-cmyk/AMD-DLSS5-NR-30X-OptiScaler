@@ -350,6 +350,7 @@ bool OpenNrRrFeatureVk::InitInternal(VkCommandBuffer InCmdBuffer, NVSDK_NGX_Para
     info.dlssd_path = dlssd.c_str();
     info.data_dir = dataDir.c_str();
     info.vk_device = &vd;
+    info.compiler = OpenNrRr::CompilerChoice();
 
     int32_t rc;
     {

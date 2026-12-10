@@ -1,6 +1,7 @@
 #pragma once
 
 #include "input_system.h"
+#include "native_mouse_silence.h"
 
 #include <Windows.h>
 
@@ -124,6 +125,9 @@ struct InputState
     HWND InputRootHwnd = nullptr;
 
     WNDPROC OriginalWndProc = nullptr;
+    // Set after hooking back in on top of a WndProc that took the window from us (Dalamud, Assetto mods): the proc
+    // we wrapped first, where that WndProc's call back into our stale entry goes.
+    WNDPROC InnerWndProc = nullptr;
 
     bool Initialized = false;
     bool HooksInstalled = false;
@@ -144,6 +148,7 @@ struct InputState
     bool PolledInputUsedThisFrame = false;
     bool PolledMouseUsedThisFrame = false;
     bool PolledKeyboardUsedThisFrame = false;
+    NativeMouseSilence::Tracker NativeMouseSilence {};
 
     InputAcquisitionMode AcquisitionMode = InputAcquisitionMode::None;
 
@@ -372,6 +377,7 @@ struct InputState
     HHOOK ExternalLowLevelMouseHook = nullptr;
     HWND ExternalRawInputSinkHwnd = nullptr;
     DWORD ExternalRawInputSinkThreadId = 0;
+    ULONGLONG ExternalRawInputSinkPumpTick = 0;
 
     float MouseWheel = 0.0f;
 
@@ -627,6 +633,7 @@ bool ShouldBlockWindowsHookCallbackLocked(WindowsHookSlot& slot, int code, WPARA
 int WindowsHookMouseMessageToButton(int hookType, WPARAM wParam, LPARAM lParam);
 HOOKPROC GetWindowsHookProxyProc(std::size_t slotIndex);
 LRESULT CALLBACK InvokeWindowsHookProxy(std::size_t slotIndex, int code, WPARAM wParam, LPARAM lParam);
+void TrackNativeMouseSilenceLocked();
 void UpdateExternalMouseHookLocked();
 bool RemoveExternalMouseHookLocked();
 void EnsureExternalRawInputSinkLocked();

@@ -198,19 +198,18 @@ struct RuntimeConfig {
     float model_scale = 1.0f;
     // The network: the 310.8 model (dlssnr.bin) or the 310.9 small model
     // (dlssnr-small.bin). Same shaders; the plan and the weights differ.
-    // -1 = as DLSSNR_MODEL / dlssnr-amd.ini [Network] Model say (small or original;
-    // neither: small), 0 = the original model, 1 = the small model, 2 = its faster variant
-    // CC_SMALL_FP8_EXPERIMENTAL (RDNA4 with ACO; its own shaders and weights; else the small model), 3 = the original
-    // model's CC_SILVER_AARDWOLD_OPTIMIZED (the same, else the original model). The small model needs an installed
-    // tree with dlssnr-small.bin; without it, the original model.
+    // -1 = as DLSSNR_MODEL / dlssnr-amd.ini [Network] Model say (a codename; neither: small), 0 = the original model,
+    // 1 = the small model, 2 = its faster variant CC_SMALL_FP8_OPTIMIZED (RDNA4 with ACO; its own shaders and weights;
+    // else the small model), 3 = the original model's CC_SILVER_AARDWOLD_OPTIMIZED (the same, else the original model).
+    // The small model needs an installed tree with dlssnr-small.bin; without it, the original model.
     int network = -1;
-#if NR_INT4
-    // CC_SILVER_AARDWOLD_OPTIMIZED's level of optimized layers (network 3 only, nr_ini_network.hpp): -1 = as
-    // DLSSNR_INT4 / dlssnr-amd.ini [Network] OptimizedLayers say (neither: Ultra Performance), 0 = Quality (no int4 layers),
-    // 1 = Balanced (int4/), 2 = Performance (int4-performance/), 3 = Ultra Performance (int4-ultra/); 1 to 3 when
-    // installed and the device has VK_KHR_pipeline_binary.
+    // The optimized networks' level of optimized layers (networks 2 and 3, nr_ini_network.hpp): -1 = as dlssnr-amd.ini's
+    // Layers in the section of the network's codename says (network 3: also DLSSNR_INT4; neither: network 3 Ultra
+    // Performance, network 2 Quality). Network 3: 0 = Quality (no int4 layers), 1 = Balanced (int4/), 2 = Performance
+    // (int4-performance/), 3 = Ultra Performance (int4-ultra/); 1 to 3 when installed and the device has
+    // VK_KHR_pipeline_binary. Network 2: 0 / 1 = Quality, 2 = Performance (aco/small-optimized-performance/), 3 = Ultra
+    // Performance (aco/small-optimized-ultra/: int4 layers, the same needs as network 3's; without them Performance).
     int layers = -1;
-#endif
     // The most passes Controls::passes may ask for; each one above the first
     // costs a history image at the model extent.
     uint32_t max_passes = 1;
@@ -444,6 +443,10 @@ struct EngineFrame {
     // extent, one pass, the model applied). `colour` is then only read, and the
     // host's seed copy of the colour into the target is not needed.
     ColourFrame target;
+    // A history the caller made for this run (RGBA16F at the network's size, GENERAL): written into the image the
+    // feature's history is read from, before the network runs, when the history gate is open. Passes (fast)
+    // Interleaved: what this pass would have written last frame (upstream 0.0.9).
+    ColourFrame history;
 };
 
 struct EngineResult {
@@ -530,9 +533,9 @@ public:
     uint32_t model_height() const;
     // The model this runtime runs (RuntimeConfig::network resolved).
     NetworkModel network() const;
-    // Whether it runs CC_SMALL_FP8_EXPERIMENTAL (network() is then NetworkModel::Small).
-    bool experimental() const;
-    // Whether it runs CC_SILVER_AARDWOLD_OPTIMIZED (network() is then NetworkModel::Original; int4() says how).
+    // Whether it runs CC_SMALL_FP8_OPTIMIZED (network() is then NetworkModel::SmallFp8; layers() its level).
+    bool small_fp8_optimized() const;
+    // Whether it runs CC_SILVER_AARDWOLD_OPTIMIZED (network() is then NetworkModel::SilverAardwold; int4() says how).
     bool optimized() const;
     // What a runtime at width x height (the frame's extent, as RuntimeConfig::width/height) with this one's
     // configuration otherwise can take over from this one (RuntimeConfig::share): null when its working extent
@@ -573,12 +576,13 @@ public:
     std::shared_ptr<const RuntimeCore> with_slot_of(const std::shared_ptr<const RuntimeCore>& plan) const;
 
 #if NR_INT4
-    // Whether this runtime runs CC_SILVER_AARDWOLD_OPTIMIZED with int4 layers (asked for and everything they need
-    // present), and its level (0 Quality - also when the int4 layers could not run -, 1 Balanced, 2 Performance, 3 Ultra
-    // Performance).
+    // Whether this runtime runs int4 layers (CC_SILVER_AARDWOLD_OPTIMIZED or CC_SMALL_FP8_OPTIMIZED Ultra Performance,
+    // asked for and everything they need present).
     bool int4() const;
-    int layers() const;
 #endif
+    // The level an optimized network runs at (nr::kLayers*: 0 Quality - also when the int4 layers could not run -, 1
+    // Balanced, 2 Performance, 3 Ultra Performance); 0 for the others.
+    int layers() const;
     // Change the post block's history strength (TemporalConfig::history_strength)
     // between frames. Takes effect on the next recording; no-op without a
     // temporal path.
@@ -589,6 +593,14 @@ public:
     // Natural and Cinematic graded after the post block as NVIDIA's DLL does (true, the default), or not (false: the
     // picture these styles had before the grade was ported). Per frame; nothing is rebuilt.
     void set_style_grade(bool);
+    // [Network] Style Grade Acceleration: the grade in closed form (the *_grade_accel pipelines; true, the default) or
+    // step by step in the table form (false, as before). The same grade; the results differ only by the table form's
+    // float rounding. Per frame; nothing is rebuilt.
+    void set_style_grade_acceleration(bool);
+    // Whether Natural / Cinematic are graded now (the switch on and the grade's pipelines in the shader folder).
+    bool style_grade_active() const;
+    // Whether Natural / Cinematic are graded in closed form now (graded, the switch on, its pipelines in the folder).
+    bool style_grade_accelerated() const;
 
     // **What the pass costs on the GPU**, from a timestamp pair around the work
     // this runtime records - everything between the first barrier and the last,
@@ -626,9 +638,11 @@ private:
                                  const EngineFrame*);
 };
 #if NR_INT4
-// CC_SILVER_AARDWOLD_OPTIMIZED's int4 weights (what windows/src/tools/nr_int4_weights.cpp writes) from its FP8 pack and an
-// int4 folder whose tables cover every level (int4-ultra/). Local patch 34. False with the reason.
+// An optimized network's int4 weights (what windows/src/tools/nr_int4_weights.cpp writes) from its FP8 pack and an
+// int4 folder whose tables cover every level: CC_SILVER_AARDWOLD_OPTIMIZED's (int4-ultra/), or with small_fp8
+// CC_SMALL_FP8_OPTIMIZED's (aco/small-optimized-ultra/; sink: its vit-sink/ tables). Local patch 34. False with the
+// reason.
 bool make_int4_weights(const std::filesystem::path& pack, const std::filesystem::path& int4_dir,
-                       const std::filesystem::path& out, std::string* why);
+                       const std::filesystem::path& out, std::string* why, bool small_fp8 = false, bool sink = false);
 #endif
 }  // namespace nr

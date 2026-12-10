@@ -318,8 +318,11 @@ int main(int argc, char** argv)
 
     // E2E_PREP: the preprocess on; E2E_RENO_STYLE=n: the RenoDX stage's Style (1 Natural, 2 Cinematic: Style grade).
     // E2E_PREP_CURVE=n: the preprocess curve (1 neutral, 3 filmic, ...), E2E_PREP_EXPOSURE=n its exposure; E2E_FAST_METHOD=n: Passes (fast) with that method
-    // (0 Extrapolation .. 3 Edit strength), E2E_EDIT_STRENGTH=x its strength.
-    if (std::getenv("E2E_PREP") || std::getenv("E2E_RENO_STYLE") || std::getenv("E2E_FAST_METHOD"))
+    // (0 Extrapolation .. 3 Edit strength, 4 Interleaved), E2E_EDIT_STRENGTH=x its strength; E2E_IL_PASSES /
+    // E2E_IL_PRESET / E2E_IL_DEPTH Interleaved's settings. E2E_SMALL_LAYERS=n: CC_SMALL_FP8_OPTIMIZED's level (0 Quality,
+    // 2 Performance, 3 Ultra Performance; with E2E_FLAGS 65536); E2E_GRADE_ACCEL=0/1: the Style grade's closed form.
+    if (std::getenv("E2E_PREP") || std::getenv("E2E_RENO_STYLE") || std::getenv("E2E_FAST_METHOD") ||
+        std::getenv("E2E_SMALL_LAYERS") || std::getenv("E2E_GRADE_ACCEL"))
     {
         auto defs = reinterpret_cast<PFN_MochizukiNrGetControlDefaults>(GetProcAddress(dll, "MochizukiNrGetControlDefaults"));
         auto set = reinterpret_cast<PFN_MochizukiNrSetControls>(GetProcAddress(dll, "MochizukiNrSetControls"));
@@ -341,6 +344,16 @@ int main(int argc, char** argv)
         }
         if (const char* v = std::getenv("E2E_EDIT_STRENGTH"))
             c.reno_fast_edit_strength = float(std::atof(v));
+        if (const char* v = std::getenv("E2E_IL_PASSES"))
+            c.reno_fast_interleaved_passes = uint32_t(std::atoi(v));
+        if (const char* v = std::getenv("E2E_IL_PRESET"))
+            c.reno_fast_interleaved_preset = uint32_t(std::atoi(v));
+        if (const char* v = std::getenv("E2E_IL_DEPTH"))
+            c.reno_fast_interleaved_depth = uint32_t(std::atoi(v));
+        if (const char* v = std::getenv("E2E_SMALL_LAYERS"))
+            c.small_optimized_layers = uint32_t(std::atoi(v));
+        if (const char* v = std::getenv("E2E_GRADE_ACCEL"))
+            c.style_grade_accel = uint32_t(std::atoi(v));
         Require(set(ctx, &c) == LMXXF_NR_OK, "SetControls");
         std::printf("controls: preprocess %u curve %u, RenoDX style %u, passes mode %u method %u edit %.2f\n", c.preprocess,
                     c.preprocess_curve, c.reno_style, c.reno_passes_mode, c.reno_fast_method, c.reno_fast_edit_strength);

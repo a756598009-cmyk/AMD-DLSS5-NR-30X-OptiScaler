@@ -1,0 +1,115 @@
+#pragma once
+
+// FidelityFX SDK 2.4's Vulkan backend and Optical Flow (OpenFG_VkGuides), forced into each of their files by
+// OptiScaler.vcxproj: their names get an OptiFfxVk prefix, apart from the SDK 2.3 D3D12 set (PresentExperimental.h) and
+// the FidelityFX libraries the upscalers link.
+
+#include <cstdint>
+
+#define ffxAssertReport OptiFfxVkAssertReport
+#define ffxAssertSetPrintingCallback OptiFfxVkAssertSetPrintingCallback
+#define ffxSafeReleasePipeline OptiFfxVkSafeReleasePipeline
+#define ffxSafeReleaseCopyResource OptiFfxVkSafeReleaseCopyResource
+#define ffxSafeReleaseResource OptiFfxVkSafeReleaseResource
+#define ffxOpticalflowContextCreate OptiFfxVkOpticalflowContextCreate
+#define ffxOpticalflowContextDestroy OptiFfxVkOpticalflowContextDestroy
+#define ffxOpticalflowContextDispatch OptiFfxVkOpticalflowContextDispatch
+#define ffxOpticalflowContextGetGpuMemoryUsage OptiFfxVkOpticalflowContextGetGpuMemoryUsage
+#define ffxOpticalflowGetGpuMemoryUsage OptiFfxVkOpticalflowGetGpuMemoryUsage
+#define ffxOpticalflowGetSharedResourceDescriptions OptiFfxVkOpticalflowGetSharedResourceDescriptions
+#define ffxOpticalflowResourceIsNull OptiFfxVkOpticalflowResourceIsNull
+#define opticalflowGetPermutationBlobByIndex OptiFfxVkOpticalflowGetPermutationBlobByIndex
+#define opticalflowIsWave64 OptiFfxVkOpticalflowIsWave64
+#define ffxGetScratchMemorySizeVK OptiFfxVkGetScratchMemorySizeVK
+#define ffxGetDeviceVK OptiFfxVkGetDeviceVK
+#define ffxGetInterfaceVK OptiFfxVkGetInterfaceVK
+#define ffxGetCommandListVK OptiFfxVkGetCommandListVK
+#define ffxGetPipelineVK OptiFfxVkGetPipelineVK
+#define ffxGetResourceVK OptiFfxVkGetResourceVK
+#define ffxGetSurfaceFormatVK OptiFfxVkGetSurfaceFormatVK
+#define ffxGetBufferResourceDescriptionVK OptiFfxVkGetBufferResourceDescriptionVK
+#define ffxGetImageResourceDescriptionVK OptiFfxVkGetImageResourceDescriptionVK
+#define ffxGetResourceSizeFromDescriptionVK OptiFfxVkGetResourceSizeFromDescriptionVK
+#define ffxGetBackendContextGpuMemoryUsageVK OptiFfxVkGetBackendContextGpuMemoryUsageVK
+#define ffxRegisterConstantBufferAllocatorVK OptiFfxVkRegisterConstantBufferAllocatorVK
+#define ffxRegisterResourceAllocatorVK OptiFfxVkRegisterResourceAllocatorVK
+#define ffxRegisterResourceDeallocatorVK OptiFfxVkRegisterResourceDeallocatorVK
+#define ffxGetCommandQueueVK OptiFfxVkGetCommandQueueVK
+#define ffxGetSwapchainVK OptiFfxVkGetSwapchainVK
+#define ffxGetVKSwapchain OptiFfxVkGetVKSwapchain
+// the backend's other globals, and the types whose layout differs from SDK 2.3
+#define ConvertUTF16ToUTF8 OptiFfxVk_ConvertUTF16ToUTF8
+#define ConvertUTF8ToUTF16 OptiFfxVk_ConvertUTF8ToUTF16
+#define CreateBackendContextVK OptiFfxVk_CreateBackendContextVK
+#define CreateHeapVK OptiFfxVk_CreateHeapVK
+#define CreatePipelineVK OptiFfxVk_CreatePipelineVK
+#define CreateResourceVK OptiFfxVk_CreateResourceVK
+#define DestroyBackendContextVK OptiFfxVk_DestroyBackendContextVK
+#define DestroyHeapVK OptiFfxVk_DestroyHeapVK
+#define DestroyPipelineVK OptiFfxVk_DestroyPipelineVK
+#define DestroyResourceVK OptiFfxVk_DestroyResourceVK
+#define ExecuteGpuJobsVK OptiFfxVk_ExecuteGpuJobsVK
+#define FfxGetAddressModeVK OptiFfxVk_FfxGetAddressModeVK
+#define GetDeviceCapabilitiesVK OptiFfxVk_GetDeviceCapabilitiesVK
+#define GetEffectGpuMemoryUsageVK OptiFfxVk_GetEffectGpuMemoryUsageVK
+#define GetResourceDescriptionVK OptiFfxVk_GetResourceDescriptionVK
+#define GetResourceVK OptiFfxVk_GetResourceVK
+#define MapResourceVK OptiFfxVk_MapResourceVK
+#define QueryNextGpuJobDescVK OptiFfxVk_QueryNextGpuJobDescVK
+#define RegisterResourceVK OptiFfxVk_RegisterResourceVK
+#define RegisterStaticResourceVK OptiFfxVk_RegisterStaticResourceVK
+#define ScheduleGpuJobVK OptiFfxVk_ScheduleGpuJobVK
+#define StageConstantBufferDataVK OptiFfxVk_StageConstantBufferDataVK
+#define UnmapResourceVK OptiFfxVk_UnmapResourceVK
+#define UnregisterResourcesVK OptiFfxVk_UnregisterResourcesVK
+#define addBarrier OptiFfxVk_addBarrier
+#define addMutableViewForSRV OptiFfxVk_addMutableViewForSRV
+#define allocateDeviceMemory OptiFfxVk_allocateDeviceMemory
+#define beginMarkerVK OptiFfxVk_beginMarkerVK
+#define copyResourceState OptiFfxVk_copyResourceState
+#define destroyDynamicViews OptiFfxVk_destroyDynamicViews
+#define endMarkerVK OptiFfxVk_endMarkerVK
+#define ffxGetSurfaceFormatFromGamma OptiFfxVk_ffxGetSurfaceFormatFromGamma
+#define ffxGetSurfaceFormatToGamma OptiFfxVk_ffxGetSurfaceFormatToGamma
+#define ffxGetVKBufferUsageFlagsFromResourceUsage OptiFfxVk_ffxGetVKBufferUsageFlagsFromResourceUsage
+#define ffxGetVKImageTypeFromResourceType OptiFfxVk_ffxGetVKImageTypeFromResourceType
+#define ffxGetVKUAVFormatFromSurfaceFormat OptiFfxVk_ffxGetVKUAVFormatFromSurfaceFormat
+#define ffxGetVkFormatFromSurfaceFormat OptiFfxVk_ffxGetVkFormatFromSurfaceFormat
+#define ffxIsSurfaceFormatSRGB OptiFfxVk_ffxIsSurfaceFormatSRGB
+#define findMemoryTypeIndex OptiFfxVk_findMemoryTypeIndex
+#define flushBarriers OptiFfxVk_flushBarriers
+#define getDynamicResourceViewsStartIndex OptiFfxVk_getDynamicResourceViewsStartIndex
+#define getDynamicResourcesStartIndex OptiFfxVk_getDynamicResourcesStartIndex
+#define getImageAspect OptiFfxVk_getImageAspect
+#define getVKAccessFlagsFromResourceState OptiFfxVk_getVKAccessFlagsFromResourceState
+#define getVKImageLayoutFromResourceState OptiFfxVk_getVKImageLayoutFromResourceState
+#define getVKImageUsageFlagsFromResourceUsage OptiFfxVk_getVKImageUsageFlagsFromResourceUsage
+#define getVKPipelineStageFlagsFromResourceState OptiFfxVk_getVKPipelineStageFlagsFromResourceState
+#define getVkFormatFromSurfaceFormatAndUsage OptiFfxVk_getVkFormatFromSurfaceFormatAndUsage
+#define isDepthFormat OptiFfxVk_isDepthFormat
+#define isStencilFormat OptiFfxVk_isStencilFormat
+#define registerStaticBufferSrv OptiFfxVk_registerStaticBufferSrv
+#define registerStaticBufferUav OptiFfxVk_registerStaticBufferUav
+#define registerStaticTextureSrv OptiFfxVk_registerStaticTextureSrv
+#define registerStaticTextureUav OptiFfxVk_registerStaticTextureUav
+#define resetBackendContext OptiFfxVk_resetBackendContext
+#define setVKObjectName OptiFfxVk_setVKObjectName
+#define FfxInterface OptiFfxVk_FfxInterface
+#define FfxPipelineDescription OptiFfxVk_FfxPipelineDescription
+#define FfxOpticalflowContext_Private OptiFfxVk_FfxOpticalflowContext_Private
+#define FfxOpticalflowContextDescription OptiFfxVk_FfxOpticalflowContextDescription
+#define BackendContext_VK OptiFfxVk_BackendContext_VK
+
+// SDK 2.4's ffx_provider.h (reached from ffx_opticalflow.cpp) needs the driver-side provider of its internal tree,
+// which the public SDK leaves out. Optical Flow never asks for a provider; this one is never valid.
+class ffxProvider;
+struct ffxProviderExternal
+{
+    template <class... A> ffxProviderExternal(A&&...) {}
+    bool Valid() const { return false; }
+    uint64_t GetId() const { return 0; }
+    const char* GetVersionName() const { return ""; }
+    template <class T> bool CanProvide(T) const { return false; }
+    template <class T> bool IsSupported(T) const { return false; }
+    ffxProvider* operator&() { return nullptr; }
+};

@@ -469,8 +469,14 @@ bool ShouldUseExternalMouseHookLocked()
     // In the game's own process, only for the menu's clicks while another WndProc holds the window (Assetto Corsa's
     // CSP), so nothing delivers them to the menu. An exclusive DirectInput mouse is not required: CSP's devices come
     // in as "other" and the clicks were still lost (GhostNappa). The hook passes every event on and runs only while
-    // the menu is open.
-    return _state.MenuVisible && _state.InputHwnd != nullptr && !_state.WndProcSubclassed;
+    // the menu is open. CSP 0.3.0 leaves our WndProc in place and still nothing reaches it, hence the silence check.
+    // A low-level hook is served by the installing thread's message loop, so it goes on only from the window's own
+    // thread: elsewhere it could stall every mouse event on the system.
+    if (!_state.MenuVisible || _state.InputHwnd == nullptr)
+        return false;
+
+    return !_state.WndProcSubclassed ||
+           (_state.NativeMouseSilence.Silent && _state.InputThreadId == GetCurrentThreadId());
 }
 
 bool GetTargetCenterScreenLocked(POINT* centerScreen)
@@ -614,6 +620,28 @@ LRESULT CALLBACK ExternalLowLevelMouseProc(int code, WPARAM wParam, LPARAM lPara
 
     // Never swallow the event: the game and the rest of the system still get it.
     return CallNextHookEx(_state.ExternalLowLevelMouseHook, code, wParam, lParam);
+}
+
+void TrackNativeMouseSilenceLocked()
+{
+    if (_state.ExternalTargetProcess)
+        return;
+
+    const bool nativeInput = _state.ReceivedWindowMessageThisFrame || _state.ReceivedQueueMessageThisFrame ||
+                             _state.ReceivedRawInputThisFrame;
+
+    RECT client {};
+    const bool inWindow = _state.PolledMouseUsedThisFrame && _state.InputHwnd != nullptr &&
+                          GetClientRect(_state.InputHwnd, &client) && PtInRect(&client, _state.MouseClientPos);
+
+    if (NativeMouseSilence::Step(_state.NativeMouseSilence, _state.MenuVisible, nativeInput, inWindow,
+                                 GetTickCount()))
+    {
+        LOG_INFO("menu: the cursor moves but no window/queue/raw input reaches the menu (subclassed:{}); low-level "
+                 "mouse hook {}",
+                 _state.WndProcSubclassed ? "yes" : "no",
+                 _state.InputThreadId == GetCurrentThreadId() ? "allowed" : "not allowed, frames come from another thread");
+    }
 }
 
 void UpdateExternalMouseHookLocked()

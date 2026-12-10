@@ -46,14 +46,16 @@ HOSTLOAD_H = ROOT / "OptiScaler/dlssnr/amd/RuntimeHostLoad.h"
 # Members that are .pdata function starts, and fields that are not data slots.
 CODE = ("init", "record", "notify", "shutdown", "graphicsWaitBegin",
         "processInit", "detourAttachEx", "requestStage", "prepareWeights", "initCallbackFn",
-        "computeOpen", "nrStageCallback", "presentBefore", "stageDispatch", "swapchainCreated")
+        "computeOpen", "nrStageCallback", "presentBefore", "stageDispatch", "swapchainCreated", "nrStage",
+        "modelResolve", "fgSetOptions", "fgGetState")
 # Code members that are leaf functions: no .pdata entry of their own, so they are pinned by their
 # first bytes instead (formatEnum: add ecx,-2; cmp ecx,0x59, the DXGI_FORMAT range switch; ngxPublishFn:
-# mov rax,[rip+...], the publish leaf, whose address the services init also stores in the GetState slot).
-LEAF = {"formatEnum": "83 c1 fe 83 f9 59", "ngxPublishFn": "48 8b 05"}
+# mov rax,[rip+...] on 0.8.0, movabs rax,<size 0x18 version 1> on 0.9.0: the publish leaf, whose address the
+# services init also stores in the GetState slot). Alternatives are split by "|".
+LEAF = {"formatEnum": "83 c1 fe 83 f9 59", "ngxPublishFn": "48 8b 05|48 b8 18 00 00 00 01 00 00 00"}
 DISPATCH = ("waitDispatchInit", "waitDispatchFallback", "waitDispatchSlices", "waitDispatchFinish")
 NOT_DATA = set(CODE) | set(DISPATCH) | set(LEAF) | {"name", "size", "sha256", "d3dCompileIat", "graphicsWaitEnd",
-                                                     "abi"}
+                                                     "abi", "messageBoxIat"}
 # [DlssNrOnAmd] key -> layout member, for the options the runtime's INI reader stores directly.
 INI_KEYS = {
     "Enabled": "enabled", "Temporal": "temporal", "UseFsrInputs": "fsrInputs", "UseDepth": "depthPresent",
@@ -72,7 +74,7 @@ SETTINGS_KEYS = {
     "DLSS-NR.SkinStructureIntensity": "skin", "Debug.DlssNrAutoMask": "charMask",
     "Debug.DlssNrToneChannel12": "toneChannels", "Debug.DlssNrResidualScale": "scale", "DLSS-NR.Style": "style",
     "DLSS-NR.ToneCurve": "toneCurve", "DLSS-NR.BlackLift": "toneLift", "Compatibility.GameExposure": "useGameExposure",
-    "DLSS-NR.Quality": "quality", "Debug.HipZeroCopy": "interop",
+    "DLSS-NR.Quality": "quality", "Debug.HipZeroCopy": "interop", "DLSS-NR.Model": "model",
 }
 # Fields the checks in check_layout pin by what the code does with them (besides INI_KEYS).
 BEHAVIOUR_CHECKED = {"enabled", "nativeFailure", "initDone", "trampoline"}
@@ -107,6 +109,43 @@ SEED_SITES = {
 # builder/worker 0x1dd00, the inline wait became the host table's 0xaad0, the option globals are written by
 # the settings copy 0x1b770 only, and the first-present device event 0x2bd90 does the init sequence.
 ANCHORS = {
+    # 0.9.0 has no Record, Notify or HIP engine on RDNA3/RDNA4; its sites are the host's device and queue
+    # publishers, the NR stage (0x1ea10) and its event handler (nrStageCallback), the settings copy 0x13820, the
+    # compute check 0x8ee90 that opens the D3D12 runtime, and the add-on's first-present step 0x1cfe0.
+    "0.9.0": [
+        ('device', 0x9c8d, '48 89 15', '', 0x9b40, None),  # 'device %p (from the first presented swapchain)'
+        ('device', 0x8ef7b, '48 83 3d', '00', 0x8ee90, None),  # cmp qword [device],0 before computeOpen
+        ('queue', 0x9a74, '48 89 35', '', 0x99d0, None),  # 'present queue %p (first direct queue on our device)'
+        ('nativeFailure', 0x1ea59, 'f6 05', '01', 0x1ea10, None),  # the NR stage's test byte [failure],1
+        ('depthInverted', 0x1fd3d, '89 05', '', 'nrStageCallback', None),  # event 0 sub 0x20
+        ('explicitDepth', 0x1fd36, 'c6 05', '01', 'nrStageCallback', None),
+        ('passStyle', 0x13b80, '89 05', '', 0x13820, None),  # pass 1 copies of the base settings
+        ('passStructure', 0x13b8e, 'f3 0f 11 05', '', 0x13820, None),
+        ('passTone', 0x13b9e, 'f3 0f 11 0d', '', 0x13820, None),
+        ('passSkin', 0x13bc3, 'f3 0f 11 15', '', 0x13820, None),
+        ('computeState', 0x8efba, 'c7 05', '01 00 00 00', 0x8ee90, None),  # after computeOpen succeeded
+        ('weightsOnce', 0x1d0c2, 'c6 05', '01', 0x1cfe0, 'modelResolve'),  # then modelResolve(1), prepareWeights
+        ('resetHistory', 0x138ec, '86 05', '', 0x13820, None),  # Enabled 0 -> 1 asks for a history reset
+        ('resetHistory', 0x1fa46, '86 05', '', 0x1ea10, None),  # the stage takes it after its job
+        ('onceFlag', 0x5ed7a, '86 15', '', 0x5ed30, None),  # NeuralHub_HostStart: xchg byte [onceFlag],dl
+        ('passCount', 0x13b74, '89 05', '', 0x13820, None),  # DLSS-NR.Passes clamped to 1..3
+        ('quality', 0x14697, '89 05', '', 0x13820, None),  # DLSS-NR.Quality: 2 Superfast, 1 Fast, 0 Reference
+        # NGX host: the services init (0xb2b0) puts GetState in the host table's slot; the leaf writes "device seeded"
+        # into the state the SR / RR / FG once-functions read. Present stage, notify, FG ceiling and FG wrappers.
+        ('ngxPublishFn', 0xb400, '48 8d 05', '', 0xb2b0, None),  # lea rax,[ngxPublishFn]
+        ('ngxPublishSlot', 0xb407, '48 89 05', '', 0xb2b0, None),  # mov [ngxPublishSlot],rax
+        ('ngxPresentFlag', 0x6223, '89 0d', '', None, None),  # the leaf: mov [ngxPresentFlag],ecx after setne cl
+        ('ngxNotifyChain', 0x99e8, '48 8b 05', '', 0x99d0, None),  # ExecuteCommandLists detour: mov rax,[chain]
+        ('presentCounter', 0x9e5c, 'f0 48 0f c1 05', '', 'presentBefore', None),  # lock xadd [presentCounter],rax
+        ('fgMultiFrameCountMax', 0x56e1e, '8b 1d', '', 0x56ab0, None),  # 'FG addon registered ... MultiFrameCountMax'
+        ('settingsVersion', 0xcf199, 'f0 ff 05', '', 0xceef0, None),  # a setter: lock inc [settingsVersion]
+        ('settingsVersion', 0x1d02b, '3b 05', '', 0x1cfe0, None),  # NR's refresh compares with it
+        ('fgGetState', 0x4d89d, '48 8d 15', '', 0x4d820, None),  # slGetFeatureFunction hook: the GetState wrapper
+        ('fgGetStateOriginal', 0x4d8b7, '4c 89 35', '', 0x4d820, None),  # mov [fgGetStateOriginal],r14
+        ('fgSetOptions', 0x4d8c6, '48 8d 0d', '', 0x4d820, None),  # the SetOptions wrapper
+        ('fgSetOptionsOriginal', 0x4d8d8, '4c 89 35', '', 0x4d820, None),  # mov [fgSetOptionsOriginal],r14
+        ('fgSetOptionsArmed', 0x4d8e2, 'c6 05', '01', 0x4d820, None),  # mov byte [fgSetOptionsArmed],1
+    ],
     "0.8.0": [
         ('device', 0x123c0, '48 83 3d', '00', 'notify', None),  # cmp qword [device],0 after call [trampoline]
         ('queue', 0x123b2, '48 83 3d', '00', 'notify', None),  # cmp qword [queue],0
@@ -664,7 +703,8 @@ def check_layout(image, layout, bootstrap, start_bytes, check):
                   f"{name} {f[name]:#x} is a .pdata function start in .text")
     for name, head in LEAF.items():
         if f[name]:
-            rva, head = f[name], bytes.fromhex(head)
+            rva, heads = f[name], [bytes.fromhex(h) for h in head.split("|")]
+            head = next((h for h in heads if image.img[rva:rva + len(h)] == h), heads[0])
             inside = [b for b, e in image.funcs.items() if b <= rva < e]
             check(image.section(rva) == ".text" and not inside and image.img[rva:rva + len(head)] == head,
                   f"{name} {rva:#x} is a leaf in .text outside every .pdata range, starting {head.hex(' ')}")
@@ -690,12 +730,18 @@ def check_layout(image, layout, bootstrap, start_bytes, check):
     check(not stray, f"{len(data)} data fields inside .data [{data_va:#x}..{data_va + data_size:#x})"
           + (f" -- outside: {', '.join(stray)}" if stray else ""))
 
+    if f["messageBoxIat"]:
+        check(image.imports.get(f["messageBoxIat"], "").endswith("!MessageBoxA"),
+              f"messageBoxIat {f['messageBoxIat']:#x} is the MessageBoxA slot")
     compile_slots = [rva for rva, name in image.imports.items() if name.endswith("!D3DCompile")]
     if f["d3dCompileIat"]:
         check(f["d3dCompileIat"] in compile_slots, f"d3dCompileIat {f['d3dCompileIat']:#x} is the D3DCompile slot")
     else:
         check(not compile_slots, "d3dCompileIat 0: the runtime imports no D3DCompile")
 
+    if f["abi"] >= 3:
+        check(not f["record"] and not f["notify"] and f["nrStage"] in image.funcs,
+              f"abi 3: no Record or Notify, the NR stage {f['nrStage']:#x} is a .pdata start")
     # Record opens with cmp byte [enabled],1; test byte [nativeFailure],1; test byte [initDone],1.
     at, gates = f["record"], []
     for opcode in (b"\x80\x3d", b"\xf6\x05", b"\xf6\x05"):
@@ -706,11 +752,13 @@ def check_layout(image, layout, bootstrap, start_bytes, check):
         gates.append(found + 7 + struct.unpack_from("<i", image.img, found + 2)[0])
         at = found + 7
     want = [f["enabled"], f["nativeFailure"], f["initDone"]]
-    check(gates == want, "Record gates on enabled, nativeFailure, initDone: "
-          + ", ".join(f"{g:#x}" for g in gates))
+    if f["record"]:
+        check(gates == want, "Record gates on enabled, nativeFailure, initDone: "
+              + ", ".join(f"{g:#x}" for g in gates))
 
-    calls = [image.rip(at, 6) for at in image.find_all(b"\xff\x15", f["notify"], f["notify"] + 0x40)]
-    check(f["trampoline"] in calls, f"Notify calls through trampoline {f['trampoline']:#x}")
+    if f["notify"]:
+        calls = [image.rip(at, 6) for at in image.find_all(b"\xff\x15", f["notify"], f["notify"] + 0x40)]
+        check(f["trampoline"] in calls, f"Notify calls through trampoline {f['trampoline']:#x}")
 
     if f["abi"] >= 2:
         # No INI reader: the settings copy takes each registry key's string (lea rcx or rdx) and
@@ -726,7 +774,7 @@ def check_layout(image, layout, bootstrap, start_bytes, check):
             # The key string itself, NUL-led so "X.Name" cannot match the tail of "X.Pass2Name".
             sites = [site for string in image.find_all(b"\0" + key.encode() + b"\0")
                      for site in lea_key.get(string + 1, [])]
-            stored = any(stores_to(image, site + 7, site + 0x80, field) for site in sites)
+            stored = any(stores_to(image, site + 7, site + 0x90, field) for site in sites)
             check(stored, f"setting {key} is stored at {member} {field:#x}")
     else:
         # INI reader: lea rdx,"<Key>" ... store to the field, before the next lea rcx,"DlssNrOnAmd".

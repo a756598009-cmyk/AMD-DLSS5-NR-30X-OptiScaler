@@ -127,6 +127,7 @@ class LmxxfBackend final : public Host
     std::string RuntimeStatus() const override;
     ID3D12Resource* FirstPass() const override { return firstPass; }
     bool GraphicsRestartNeeded(UINT activePasses) const override;
+    bool Reserve(UINT width, UINT height, DXGI_FORMAT format) override;
     // What mochizuki's MochizukiNrGetInfo said when the render thread last asked (at most every 500 ms, with the
     // runtime status), for the menu. False while no mochizuki session runs. Never waits on a frame being recorded.
     static bool MochizukiInfo(MochizukiNrInfo& out);
