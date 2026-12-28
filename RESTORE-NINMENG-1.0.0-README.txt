@@ -1,0 +1,30 @@
+Ninmeng customization restore for OpenNR-OptiScaler 1.0.0
+
+Included source changes
+- Default accent restored to purple #9300FF; migrates the previous stock red accent while preserving a custom accent.
+- Game menu title restored to AMD-DLSS5-NR-30X-OptiScalerv24.1-ninmeng-完全免费.
+- QQ group and Quark download links restored at the top of every menu page.
+- ANR custom DLSSG provider is labelled “ANR 帧生成” when the provider is installed.
+- XeFG interpolation ceiling is 29 interpolated frames (30X total). The existing byte-verified XeFG unlock and ExtraPacing code remains in use.
+- Mochizuki VRAM protection is wired from Config/INI -> NR menu -> MochizukiNrControls -> MochizukiNrRuntime allocation admission.
+- Runtime feature bit MOCHIZUKI_NR_FEATURE_VRAM_PROTECTION (4u) is exported through MochizukiNrGetFeatures; the control field is appended to preserve struct_size ABI compatibility.
+- The 0.8.2 audited zh-CN overlay was merged by exact English key into 1.0.0. The i18n scanner now includes MochizukiRenoKeys.inc.
+
+ANR provider placement
+Put the official Apex Neural Rendering provider DLL at:
+  custom\ANR\dlssg\nvngx_dlssg.dll
+The game must have its built-in frame-generation path enabled where required by ANR. The provider binary is not bundled here.
+
+Build both DLLs
+1. Extract this overlay over the OpenNR-OptiScaler-1.0.0-opennr source root.
+2. Open PowerShell in that source root.
+3. Ensure VS2022 C++ x64 tools, Python, and Vulkan SDK 1.4.357+ are installed; VULKAN_SDK must be set.
+4. Run:
+   powershell -ExecutionPolicy Bypass -File .\tools\Build-Ninmeng-Two-DLLs.ps1
+
+The script builds MochizukiNrRuntime.dll and NR shader assets first, checks its required exports,
+then builds OptiScaler.dll Release x64 and stages the matching runtime and dlssnr-amd assets
+beside the packaged OptiScaler.dll under x64\Release\a.
+
+This overlay has passed i18n.py check. It has not yet been compiled with MSVC in this environment;
+use the build script's exit code and logs as the compile acceptance result.

@@ -1,0 +1,37 @@
+#version 460
+#extension GL_EXT_samplerless_texture_functions : require
+#extension GL_GOOGLE_include_directive : require
+// NRSpatialCompression (peripheral compression), ours: the game's motion vectors and depth on the network's packed
+// grid (fov_map.glsl), for everything that reads them at the network's extent - the network itself, Interleaved,
+// Feedback / Hybrid and Detail stability. Per network pixel, at the frame point under its centre (the game's texel there,
+// nearest, as wilsjo2_spatial.comp's SpatialGuides): the depth as it is, and the motion as the packed displacement of
+// that point, in normalised units of the packed grid (the stage hands them on with scale 1).
+layout(local_size_x = 8, local_size_y = 8) in;
+layout(set = 0, binding = 0) uniform texture2D Depth;    // the game's (its depth aspect); unread without depth
+layout(set = 0, binding = 1) uniform texture2D Motion;   // the game's; unread without motion vectors
+layout(set = 0, binding = 2, rg32f) uniform writeonly image2D PackedMotion;
+layout(set = 0, binding = 3, r32f) uniform writeonly image2D PackedDepth;
+// size: the network's extent; frame: W, H; the depth's and the vectors' regions (x, y, w, h) in their images;
+// motion_scale: a texel -> normalised screen units; flags 1 depth, 2 motion
+layout(push_constant) uniform Push {
+    uvec2 size, frame; uvec4 depth_rect, motion_rect; vec2 motion_scale; uint flags, pad0; vec4 fov[6];
+} pc;
+#include "fov_map.glsl"
+
+void main() {
+    const uvec2 p = gl_GlobalInvocationID.xy;
+    if (any(greaterThanEqual(p, pc.size))) return;
+    const vec2 frame = vec2(pc.frame);
+    const vec2 n = FOV_TO_FRAME(vec2(p) + 0.5);   // the frame point under this network pixel's centre
+    const vec2 uv = clamp(n / frame, vec2(0.0), vec2(1.0));
+    if ((pc.flags & 1u) != 0u) {
+        const uvec2 at = pc.depth_rect.xy + min(uvec2(uv * vec2(pc.depth_rect.zw)), pc.depth_rect.zw - 1u);
+        imageStore(PackedDepth, ivec2(p), vec4(texelFetch(Depth, ivec2(at), 0).r));
+    }
+    if ((pc.flags & 2u) != 0u) {
+        const uvec2 at = pc.motion_rect.xy + min(uvec2(uv * vec2(pc.motion_rect.zw)), pc.motion_rect.zw - 1u);
+        const vec2 mv = texelFetch(Motion, ivec2(at), 0).xy * pc.motion_scale * frame;   // frame pixels
+        const vec2 packed = FOV_TO_NET(n + mv) - FOV_TO_NET(n);                          // network pixels
+        imageStore(PackedMotion, ivec2(p), vec4(packed / vec2(pc.size), 0.0, 0.0));
+    }
+}

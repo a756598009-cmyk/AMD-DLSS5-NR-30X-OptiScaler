@@ -1,0 +1,33 @@
+﻿
+Dump of file C:\OpenNR-OptiScaler-1.0.0-opennr\exports\mochizuki-runtime\MochizukiNrRuntime.dll
+
+File Type: DLL
+
+  Section contains the following exports for MochizukiNrRuntime.dll
+
+    00000000 characteristics
+    FFFFFFFF time date stamp
+        0.00 version
+           1 ordinal base
+           8 number of functions
+           8 number of names
+
+    ordinal hint RVA      name
+
+          1    0 00037BD0 LmxxfNrGetApi
+          2    1 00037D50 MochizukiNrDestroyAtExit
+          3    2 00037E50 MochizukiNrGetControlDefaults
+          4    3 00037F00 MochizukiNrGetFeatures
+          5    4 00037F10 MochizukiNrGetInfo
+          6    5 0006B590 MochizukiNrPipelineCheckW
+          7    6 00037F20 MochizukiNrSetControls
+          8    7 00037F30 MochizukiNrSetExposure
+
+  Summary
+
+        7000 .data
+        1000 .fptable
+        E000 .pdata
+       58000 .rdata
+        2000 .reloc
+      185000 .text

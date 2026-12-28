@@ -1,0 +1,30 @@
+#version 460
+// DLSSNR-AMD (a dynamic resolution): an image of last frame's state from the size it was written at into this frame's size -
+// Interleaved's and Passes (fast) feedback's history carried across a frame-size change (nr_renodx.cpp il_carry). Bilinear
+// (texel centres, edges clamped) or nearest (counts, depth); src_base / dst_base: a region of a side-by-side layout.
+#extension GL_EXT_samplerless_texture_functions : require
+layout(local_size_x = 16, local_size_y = 16) in;
+layout(binding = 0) uniform texture2D Src;
+#if defined(CARRY_R32F)
+layout(binding = 1, r32f) uniform writeonly image2D Dst;
+#elif defined(CARRY_32F)
+layout(binding = 1, rgba32f) uniform writeonly image2D Dst;
+#else
+layout(binding = 1, rgba16f) uniform writeonly image2D Dst;
+#endif
+layout(push_constant) uniform Push { uvec2 src_size, dst_size, src_base, dst_base; uint nearest, pad0, pad1, pad2; } pc;
+void main() {
+    const ivec2 p = ivec2(gl_GlobalInvocationID.xy);
+    if (any(greaterThanEqual(p, ivec2(pc.dst_size)))) return;
+    const vec2 q = (vec2(p) + 0.5) * vec2(pc.src_size) / vec2(pc.dst_size) - 0.5;
+    const ivec2 hi = ivec2(pc.src_size) - 1, b = ivec2(pc.src_base);
+    vec4 v;
+    if (pc.nearest != 0u) v = texelFetch(Src, b + clamp(ivec2(floor(q + 0.5)), ivec2(0), hi), 0);
+    else {
+        const ivec2 i0 = ivec2(floor(q)); const vec2 w = q - vec2(i0);
+        const vec4 a = texelFetch(Src, b + clamp(i0, ivec2(0), hi), 0), c = texelFetch(Src, b + clamp(i0 + ivec2(1, 0), ivec2(0), hi), 0);
+        const vec4 d = texelFetch(Src, b + clamp(i0 + ivec2(0, 1), ivec2(0), hi), 0), e = texelFetch(Src, b + clamp(i0 + ivec2(1, 1), ivec2(0), hi), 0);
+        v = mix(mix(a, c, w.x), mix(d, e, w.x), w.y);
+    }
+    imageStore(Dst, ivec2(pc.dst_base) + p, v);
+}

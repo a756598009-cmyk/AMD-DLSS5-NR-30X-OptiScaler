@@ -1,0 +1,465 @@
+#include <pch.h>
+#include <Config.h>
+#include <dlssnr/amd/AmdBridge.h>
+#include "FSR2Feature_Dx12.h"
+#include "MathUtils.h"
+
+using namespace OptiMath;
+
+bool FSR2FeatureDx12::InitInternal(ID3D12GraphicsCommandList* InCommandList, NVSDK_NGX_Parameter* InParameters)
+{
+    LOG_FUNC();
+
+    if (IsInited())
+        return true;
+
+    return InitFSR2(InParameters);
+}
+
+bool FSR2FeatureDx12::EvaluateInternal(ID3D12GraphicsCommandList* InCommandList, NVSDK_NGX_Parameter* InParameters)
+{
+    LOG_FUNC();
+
+    auto& state = State::Instance();
+    auto& cfg = *Config::Instance();
+
+    FfxFsr2DispatchDescription params {};
+
+    InParameters->Get(NVSDK_NGX_Parameter_Jitter_Offset_X, &params.jitterOffset.x);
+    InParameters->Get(NVSDK_NGX_Parameter_Jitter_Offset_Y, &params.jitterOffset.y);
+
+    params.enableSharpening = _sharpness > 0.0f;
+    params.sharpness = _sharpness;
+
+    unsigned int reset = 0;
+    InParameters->Get(NVSDK_NGX_Parameter_Reset, &reset);
+    params.reset = (reset == 1);
+
+    GetRenderResolution(InParameters, &params.renderSize.width, &params.renderSize.height);
+    LOG_DEBUG("Input Resolution: {0}x{1}", params.renderSize.width, params.renderSize.height);
+
+    params.commandList = ffxGetCommandListDX12(InCommandList);
+
+    // The AMD NR replacement arrives in NON_PIXEL_SHADER_RESOURCE, without ALLOW_RENDER_TARGET, and must
+    // remain there. Game-specific colour barriers describe the original texture, not this one.
+    const bool amdReplacement = DlssNr::AmdBridge::HasReplacement(InParameters);
+    ID3D12Resource* paramColor = nullptr;
+    if (InParameters->Get(NVSDK_NGX_Parameter_Color, &paramColor) != NVSDK_NGX_Result_Success)
+        InParameters->Get(NVSDK_NGX_Parameter_Color, (void**) &paramColor);
+
+    if (paramColor)
+    {
+        LOG_DEBUG("Color exist..");
+
+        if (std::optional<int32_t> barrier = Config::Instance()->ColorResourceBarrier; barrier.has_value())
+        {
+            if (!amdReplacement)
+                ForwardBarrier(InCommandList, paramColor, (D3D12_RESOURCE_STATES) barrier.value(),
+                               D3D12_RESOURCE_STATE_NON_PIXEL_SHADER_RESOURCE);
+        }
+        else if (State::Instance().NVNGX_Engine == NVSDK_NGX_ENGINE_TYPE_UNREAL ||
+                 State::Instance().gameQuirks & GameQuirk::ForceUnrealEngine)
+        {
+            // Recorded on replacement frames too: AmdBridge reads it as the game colour's state.
+            Config::Instance()->ColorResourceBarrier.set_volatile_value(D3D12_RESOURCE_STATE_RENDER_TARGET);
+
+            if (!amdReplacement)
+                ForwardBarrier(InCommandList, paramColor, D3D12_RESOURCE_STATE_RENDER_TARGET,
+                               D3D12_RESOURCE_STATE_NON_PIXEL_SHADER_RESOURCE);
+        }
+
+        paramColor = SubrectInput(InCommandList, paramColor, SubrectSlot::Color);
+        params.color =
+            ffxGetResourceDX12(&_context, paramColor, (wchar_t*) L"FSR2_Color", FFX_RESOURCE_STATE_COMPUTE_READ);
+    }
+    else
+    {
+        LOG_ERROR("Color not exist!!");
+        return false;
+    }
+
+    ID3D12Resource* paramVelocity = nullptr;
+    if (InParameters->Get(NVSDK_NGX_Parameter_MotionVectors, &paramVelocity) != NVSDK_NGX_Result_Success)
+        InParameters->Get(NVSDK_NGX_Parameter_MotionVectors, (void**) &paramVelocity);
+
+    if (paramVelocity)
+    {
+        LOG_DEBUG("MotionVectors exist..");
+
+        if (std::optional<int32_t> barrier = Config::Instance()->MVResourceBarrier; barrier.has_value())
+        {
+            ForwardBarrier(InCommandList, paramVelocity, (D3D12_RESOURCE_STATES) barrier.value(),
+                           D3D12_RESOURCE_STATE_NON_PIXEL_SHADER_RESOURCE);
+        }
+        else if (State::Instance().NVNGX_Engine == NVSDK_NGX_ENGINE_TYPE_UNREAL ||
+                 State::Instance().gameQuirks & GameQuirk::ForceUnrealEngine)
+        {
+            Config::Instance()->MVResourceBarrier.set_volatile_value(D3D12_RESOURCE_STATE_UNORDERED_ACCESS);
+            ForwardBarrier(InCommandList, paramVelocity, D3D12_RESOURCE_STATE_UNORDERED_ACCESS,
+                           D3D12_RESOURCE_STATE_NON_PIXEL_SHADER_RESOURCE);
+        }
+
+        paramVelocity = SubrectInput(InCommandList, paramVelocity, SubrectSlot::MV);
+        params.motionVectors = ffxGetResourceDX12(&_context, paramVelocity, (wchar_t*) L"FSR2_MotionVectors",
+                                                  FFX_RESOURCE_STATE_COMPUTE_READ);
+    }
+    else
+    {
+        LOG_ERROR("MotionVectors not exist!!");
+        return false;
+    }
+
+    ID3D12Resource* paramOutput = nullptr;
+    if (InParameters->Get(NVSDK_NGX_Parameter_Output, &paramOutput) != NVSDK_NGX_Result_Success)
+        InParameters->Get(NVSDK_NGX_Parameter_Output, (void**) &paramOutput);
+
+    if (paramOutput)
+    {
+        LOG_DEBUG("Output exist..");
+
+        params.output =
+            ffxGetResourceDX12(&_context, paramOutput, (wchar_t*) L"FSR2_Output", FFX_RESOURCE_STATE_UNORDERED_ACCESS);
+    }
+    else
+    {
+        LOG_ERROR("Output not exist!!");
+        return false;
+    }
+
+    ID3D12Resource* paramDepth = nullptr;
+    if (InParameters->Get(NVSDK_NGX_Parameter_Depth, &paramDepth) != NVSDK_NGX_Result_Success)
+        InParameters->Get(NVSDK_NGX_Parameter_Depth, (void**) &paramDepth);
+
+    if (paramDepth)
+    {
+        LOG_DEBUG("Depth exist..");
+
+        if (std::optional<int32_t> barrier = Config::Instance()->DepthResourceBarrier; barrier.has_value())
+            ForwardBarrier(InCommandList, paramDepth, (D3D12_RESOURCE_STATES) barrier.value(),
+                           D3D12_RESOURCE_STATE_NON_PIXEL_SHADER_RESOURCE);
+
+        paramDepth = SubrectInput(InCommandList, paramDepth, SubrectSlot::Depth);
+        params.depth =
+            ffxGetResourceDX12(&_context, paramDepth, (wchar_t*) L"FSR2_Depth", FFX_RESOURCE_STATE_COMPUTE_READ);
+    }
+    else
+    {
+        LOG_ERROR("Depth not exist!!");
+        return false;
+    }
+
+    ID3D12Resource* paramExp = nullptr;
+    if (AutoExposure())
+    {
+        LOG_DEBUG("AutoExposure enabled!");
+    }
+    else
+    {
+        if (InParameters->Get(NVSDK_NGX_Parameter_ExposureTexture, &paramExp) != NVSDK_NGX_Result_Success)
+            InParameters->Get(NVSDK_NGX_Parameter_ExposureTexture, (void**) &paramExp);
+
+        if (paramExp)
+        {
+            LOG_DEBUG("ExposureTexture exist..");
+
+            if (std::optional<int32_t> barrier = Config::Instance()->ExposureResourceBarrier; barrier.has_value())
+                ForwardBarrier(InCommandList, paramExp, (D3D12_RESOURCE_STATES) barrier.value(),
+                               D3D12_RESOURCE_STATE_NON_PIXEL_SHADER_RESOURCE);
+
+            params.exposure =
+                ffxGetResourceDX12(&_context, paramExp, (wchar_t*) L"FSR2_Exposure", FFX_RESOURCE_STATE_COMPUTE_READ);
+        }
+        else
+        {
+            LOG_DEBUG("AutoExposure disabled but ExposureTexture is not exist, it may cause problems!!");
+            State::Instance().autoExposure = true;
+            State::Instance().changeBackend[Handle()->Id] = true;
+            return true;
+        }
+    }
+
+    ID3D12Resource* paramTransparency = nullptr;
+    InParameters->Get("FSR.transparencyAndComposition", (void**) &paramTransparency);
+
+    ID3D12Resource* paramReactiveMask = nullptr;
+    InParameters->Get("FSR.reactive", (void**) &paramReactiveMask);
+
+    ID3D12Resource* paramReactiveMask2 = nullptr;
+    InParameters->Get(NVSDK_NGX_Parameter_DLSS_Input_Bias_Current_Color_Mask, (void**) &paramReactiveMask2);
+
+    // Integer masks can't be read as float, like the game didn't pass them
+    paramReactiveMask = MaskInput(paramReactiveMask);
+    paramReactiveMask2 = MaskInput(paramReactiveMask2);
+
+    if (!Config::Instance()->DisableReactiveMask.value_or(paramReactiveMask == nullptr &&
+                                                          paramReactiveMask2 == nullptr))
+    {
+        if (paramTransparency != nullptr)
+        {
+            LOG_DEBUG("Using FSR transparency mask..");
+            params.transparencyAndComposition = ffxGetResourceDX12(
+                &_context, paramTransparency, (wchar_t*) L"FSR2_Transparency", FFX_RESOURCE_STATE_COMPUTE_READ);
+        }
+
+        if (paramReactiveMask != nullptr)
+        {
+            LOG_DEBUG("Using FSR reactive mask..");
+
+            if (std::optional<int32_t> barrier = Config::Instance()->MaskResourceBarrier; barrier.has_value())
+                ForwardBarrier(InCommandList, paramReactiveMask, (D3D12_RESOURCE_STATES) barrier.value(),
+                               D3D12_RESOURCE_STATE_NON_PIXEL_SHADER_RESOURCE);
+
+            params.reactive = ffxGetResourceDX12(&_context, paramReactiveMask, (wchar_t*) L"FSR2_Reactive",
+                                                 FFX_RESOURCE_STATE_COMPUTE_READ);
+        }
+        else
+        {
+            if (paramReactiveMask2 != nullptr)
+            {
+                LOG_DEBUG("Input Bias mask exist..");
+                Config::Instance()->DisableReactiveMask.set_volatile_value(false);
+
+                if (std::optional<int32_t> barrier = Config::Instance()->MaskResourceBarrier; barrier.has_value())
+                    ForwardBarrier(InCommandList, paramReactiveMask2, (D3D12_RESOURCE_STATES) barrier.value(),
+                                   D3D12_RESOURCE_STATE_NON_PIXEL_SHADER_RESOURCE);
+
+                paramReactiveMask2 = SubrectInput(InCommandList, paramReactiveMask2, SubrectSlot::Mask);
+
+                if (paramTransparency == nullptr && Config::Instance()->FsrUseMaskForTransparency.value_or_default())
+                    params.transparencyAndComposition =
+                        ffxGetResourceDX12(&_context, paramReactiveMask2, (wchar_t*) L"FSR2_Transparency",
+                                           FFX_RESOURCE_STATE_COMPUTE_READ);
+
+                if (Config::Instance()->DlssReactiveMaskBias.value_or_default() > 0.0f && Bias->IsInit() &&
+                    Bias->CreateBufferResource(Device, paramReactiveMask2, D3D12_RESOURCE_STATE_UNORDERED_ACCESS) &&
+                    Bias->CanRender())
+                {
+                    Bias->SetBufferState(InCommandList, D3D12_RESOURCE_STATE_UNORDERED_ACCESS);
+
+                    if (Bias->Dispatch(InCommandList, paramReactiveMask2,
+                                       Config::Instance()->DlssReactiveMaskBias.value_or_default(), Bias->Buffer()))
+                    {
+                        Bias->SetBufferState(InCommandList, D3D12_RESOURCE_STATE_NON_PIXEL_SHADER_RESOURCE);
+                        params.reactive = ffxGetResourceDX12(&_context, Bias->Buffer(), (wchar_t*) L"FSR2_Reactive",
+                                                             FFX_RESOURCE_STATE_COMPUTE_READ);
+                    }
+                }
+                else
+                {
+                    LOG_DEBUG("Skipping reactive mask, Bias: {0}, Bias Init: {1}, Bias CanRender: {2}",
+                              Config::Instance()->DlssReactiveMaskBias.value_or_default(), Bias->IsInit(),
+                              Bias->CanRender());
+                }
+            }
+        }
+    }
+
+    _hasColor = params.color.resource != nullptr;
+    _hasDepth = params.depth.resource != nullptr;
+    _hasMV = params.motionVectors.resource != nullptr;
+    _hasExposure = params.exposure.resource != nullptr;
+    _hasTM = params.transparencyAndComposition.resource != nullptr;
+    _accessToReactiveMask = paramReactiveMask != nullptr;
+    _hasOutput = params.output.resource != nullptr;
+
+    params.motionVectorScale.x = 1.0f;
+    params.motionVectorScale.y = 1.0f;
+
+    if (InParameters->Get(NVSDK_NGX_Parameter_MV_Scale_X, &params.motionVectorScale.x) != NVSDK_NGX_Result_Success ||
+        InParameters->Get(NVSDK_NGX_Parameter_MV_Scale_Y, &params.motionVectorScale.y) != NVSDK_NGX_Result_Success)
+    {
+        LOG_WARN("Can't get motion vector scales!");
+    }
+
+    if (!cfg.FsrUseFsrInputValues.value_or_default() ||
+        InParameters->Get("FSR.cameraNear", &params.cameraNear) != NVSDK_NGX_Result_Success)
+    {
+        if (DepthInverted())
+            params.cameraFar = Config::Instance()->FsrCameraNear.value_or_default();
+        else
+            params.cameraNear = Config::Instance()->FsrCameraNear.value_or_default();
+    }
+
+    if (!cfg.FsrUseFsrInputValues.value_or_default() ||
+        InParameters->Get(OptiKeys::FSR_FarPlane, &params.cameraFar) != NVSDK_NGX_Result_Success)
+    {
+        if (DepthInverted())
+            params.cameraNear = cfg.FsrCameraFar.value_or_default();
+        else
+            params.cameraFar = cfg.FsrCameraFar.value_or_default();
+    }
+
+    if (!cfg.FsrUseFsrInputValues.value_or_default() ||
+        InParameters->Get(OptiKeys::FSR_CameraFovVertical, &params.cameraFovAngleVertical) != NVSDK_NGX_Result_Success)
+    {
+        if (cfg.FsrVerticalFov.has_value())
+            params.cameraFovAngleVertical = GetRadiansFromDeg(cfg.FsrVerticalFov.value());
+        else if (cfg.FsrHorizontalFov.value_or_default() > 0.0f)
+        {
+            const float hFovRad = GetRadiansFromDeg(cfg.FsrHorizontalFov.value());
+            params.cameraFovAngleVertical =
+                GetVerticalFovFromHorizontal(hFovRad, (float) TargetWidth(), (float) TargetHeight());
+        }
+        else
+            params.cameraFovAngleVertical = GetRadiansFromDeg(60);
+    }
+
+    if (!Config::Instance()->FsrUseFsrInputValues.value_or_default() ||
+        InParameters->Get("FSR.frameTimeDelta", &params.frameTimeDelta) != NVSDK_NGX_Result_Success)
+    {
+        if (InParameters->Get(NVSDK_NGX_Parameter_FrameTimeDeltaInMsec, &params.frameTimeDelta) !=
+                NVSDK_NGX_Result_Success ||
+            params.frameTimeDelta < 1.0f)
+            params.frameTimeDelta = (float) GetDeltaTime();
+    }
+
+    if (InParameters->Get(NVSDK_NGX_Parameter_DLSS_Pre_Exposure, &params.preExposure) != NVSDK_NGX_Result_Success)
+        params.preExposure = 1.0f;
+
+    LOG_DEBUG("Dispatch!!");
+    auto result = ffxFsr2ContextDispatch(&_context, &params);
+
+    if (result != FFX_OK)
+    {
+        LOG_ERROR("ffxFsr2ContextDispatch error: {0}", ResultToString(result));
+        return false;
+    }
+
+    _frameCount++;
+
+    return true;
+}
+
+FSR2FeatureDx12::~FSR2FeatureDx12() {}
+
+bool FSR2FeatureDx12::InitFSR2(const NVSDK_NGX_Parameter* InParameters)
+{
+    LOG_FUNC();
+
+    if (IsInited())
+        return true;
+
+    if (Device == nullptr)
+    {
+        LOG_ERROR("D3D12Device is null!");
+        return false;
+    }
+
+    {
+        ScopedSkipSpoofingGlobal skipSpoofingGlobal {};
+
+        const size_t scratchBufferSize = ffxFsr2GetScratchMemorySizeDX12();
+        void* scratchBuffer = calloc(scratchBufferSize, 1);
+
+        auto errorCode = ffxFsr2GetInterfaceDX12(&_contextDesc.callbacks, Device, scratchBuffer, scratchBufferSize);
+
+        if (errorCode != FFX_OK)
+        {
+            LOG_ERROR("ffxGetInterfaceDX12 error: {0}", ResultToString(errorCode));
+            free(scratchBuffer);
+            return false;
+        }
+
+        _contextDesc.device = ffxGetDeviceDX12(Device);
+        _contextDesc.flags = 0;
+
+        if (DepthInverted())
+            _contextDesc.flags |= FFX_FSR2_ENABLE_DEPTH_INVERTED;
+
+        if (AutoExposure())
+            _contextDesc.flags |= FFX_FSR2_ENABLE_AUTO_EXPOSURE;
+
+        if (IsHdr())
+            _contextDesc.flags |= FFX_FSR2_ENABLE_HIGH_DYNAMIC_RANGE;
+
+        if (JitteredMV())
+            _contextDesc.flags |= FFX_FSR2_ENABLE_MOTION_VECTORS_JITTER_CANCELLATION;
+
+        if (!LowResMV())
+            _contextDesc.flags |= FFX_FSR2_ENABLE_DISPLAY_RESOLUTION_MOTION_VECTORS;
+
+        if (Config::Instance()->OutputScalingEnabled.value_or_default() &&
+            (LowResMV() || RenderWidth() == DisplayWidth()))
+        {
+            float ssMulti = Config::Instance()->OutputScalingMultiplier.value_or_default();
+
+            if (ssMulti < 0.5f)
+            {
+                ssMulti = 0.5f;
+                Config::Instance()->OutputScalingMultiplier.set_volatile_value(ssMulti);
+            }
+            else if (ssMulti > 3.0f)
+            {
+                ssMulti = 3.0f;
+                Config::Instance()->OutputScalingMultiplier.set_volatile_value(ssMulti);
+            }
+
+            _targetWidth = static_cast<unsigned int>(DisplayWidth() * ssMulti);
+            _targetHeight = static_cast<unsigned int>(DisplayHeight() * ssMulti);
+        }
+        else
+        {
+            _targetWidth = DisplayWidth();
+            _targetHeight = DisplayHeight();
+        }
+
+        // extended limits changes how resolution
+        if (Config::Instance()->ExtendedLimits.value_or_default() && RenderWidth() > DisplayWidth())
+        {
+            _contextDesc.maxRenderSize.width = RenderWidth();
+            _contextDesc.maxRenderSize.height = RenderHeight();
+
+            Config::Instance()->OutputScalingMultiplier.set_volatile_value(1.0f);
+
+            // if output scaling active let it to handle downsampling
+            if (Config::Instance()->OutputScalingEnabled.value_or_default() &&
+                (LowResMV() || RenderWidth() == DisplayWidth()))
+            {
+
+                _contextDesc.displaySize.width = _contextDesc.maxRenderSize.width;
+                _contextDesc.displaySize.height = _contextDesc.maxRenderSize.height;
+
+                // update target res
+                _targetWidth = _contextDesc.maxRenderSize.width;
+                _targetHeight = _contextDesc.maxRenderSize.height;
+            }
+            else
+            {
+                _contextDesc.displaySize.width = DisplayWidth();
+                _contextDesc.displaySize.height = DisplayHeight();
+            }
+        }
+        else
+        {
+            _contextDesc.maxRenderSize.width = TargetWidth() > DisplayWidth() ? TargetWidth() : DisplayWidth();
+            _contextDesc.maxRenderSize.height = TargetHeight() > DisplayHeight() ? TargetHeight() : DisplayHeight();
+            _contextDesc.displaySize.width = TargetWidth();
+            _contextDesc.displaySize.height = TargetHeight();
+        }
+
+#if _DEBUG
+        _contextDesc.flags |= FFX_FSR2_ENABLE_DEBUG_CHECKING;
+        _contextDesc.fpMessage = FfxLogCallback;
+#endif
+
+        LOG_DEBUG("ffxFsr2ContextCreate!");
+
+        ScopedSkipHeapCapture skipHeapCapture {};
+        auto ret = ffxFsr2ContextCreate(&_context, &_contextDesc);
+
+        if (ret != FFX_OK)
+        {
+            LOG_ERROR("ffxFsr2ContextCreate error: {0}", ResultToString(ret));
+
+            // The destructor frees it only for inited features
+            free(_contextDesc.callbacks.scratchBuffer);
+            _contextDesc.callbacks.scratchBuffer = nullptr;
+
+            return false;
+        }
+    }
+
+    SetInit(true);
+
+    return true;
+}
