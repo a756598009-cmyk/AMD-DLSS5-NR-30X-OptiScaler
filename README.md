@@ -466,6 +466,7 @@ Game ───────────┤
 - 政宗SAMA 社区项目
 - [neural-amd-opti](https://github.com/MatheusFerreiraS/neural-amd-opti) —— OptiScaler持续维护版本及 AMD DLSS5 相关方案
 - [ANR](https://github.com/apex-compute/ANR)负责6X帧生成
+- [烟云开启DLSS插件] （https://github.com/Overclockers/OptiScaler-Releases/releases）
 
 特别感谢上述项目作者及社区贡献者。
 
